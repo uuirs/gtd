@@ -1,0 +1,25 @@
+[package]
+name = "gtd"
+version = "0.1.0"
+edition = "2021"
+description = "Local-first project and task management CLI for humans and AI agents"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/uuirs/gtd"
+keywords = ["gtd", "agent", "git", "cli", "productivity"]
+categories = ["command-line-utilities", "development-tools"]
+# Strict allowlist: never bundle local workspace data (projects.toml, views/, TASKS.md)
+include = [
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "AGENTS.md",
+    "DESIGN.md",
+    "src/**/*",
+]
+
+[[bin]]
+name = "gtd"
+path = "src/main.rs"
+
+[dependencies]

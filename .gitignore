@@ -1,0 +1,8 @@
+/target/
+.DS_Store
+
+# Local workspace projection data (keep private; never push to public repo)
+projects.toml
+OVERVIEW.md
+INBOX.md
+views/

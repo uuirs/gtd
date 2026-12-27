@@ -14,13 +14,14 @@ Any agent without external skills can operate it directly from `gtd --help`.
 ## Core Rules
 
 1. **Target projects are strictly read-only**: The only prerequisite is a `.git` repository. Never write `gtd` configs, caches, or state into target projects. Never run builds, tests, linters, scripts, or `git fetch` during inspection; all `git` invocations inside `gtd` force `--no-optional-locks`.
-2. **Auto-discovery from CWD**: Inside any target Git repository, `<project>` may be omitted on `gtd record` and `gtd add` (or pass `.` to `gtd check .` and `gtd tasks .`). Unregistered repos are auto-registered in `projects.toml`.
-3. **Avoid redundant code reads (`needs_code_read` vs `needs_attention`)**: `gtd check` defaults to outputting **only** projects where `needs_attention` is `true` (local Git state changed/unobserved, active open/claimed tasks, or error). Pass `--all` to include quiet `fresh` projects.
-   - `fresh` (`needs_code_read: false`): Local Git state (`HEAD` + staged index + working tree) matches your last `record`. You may **skip re-reading the codebase** and rely on `views/<project>.md` for code context.
+2. **CLI-only encapsulation & project isolation**: Interact with `gtd` exclusively through CLI commands. CLI outputs omit local repository paths and internal storage details; stay scoped to the current project and do not inspect other projects or global tasks unless explicitly requested.
+3. **Repo-first CWD defaults (no silent fallback)**: Inside any target Git repository (including subdirectories, linked worktrees, and submodules), `gtd check`, `gtd tasks`, `gtd add`, `gtd show`, `gtd claim`, `gtd done`, and `gtd record` are scoped to the logical repo and auto-register it. Outside a Git repository, they fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
+4. **Avoid redundant code reads (`needs_code_read` vs `needs_attention`)**: `gtd check` defaults to outputting **only** repos where `needs_attention` is `true` (local Git state changed/unobserved, active open/claimed tasks, or error). Pass `--all` to include quiet `fresh` repos.
+   - `fresh` (`needs_code_read: false`): Local Git state (`HEAD` + staged index + working tree) matches your last `record`. You may **skip re-reading the codebase**.
    - `stale` (`needs_code_read: true`): Local Git state changed (`stale_reason`: `head_changed`, `dirty_changed`, or `both`). Inspect the `changes` and `git.dirty_files` fields returned by `gtd check --json` and read only what changed.
-   - `unobserved` (`needs_code_read: true`): First time seeing this project. Inspect its structure, summarize it in `views/<project>.md`, and run `gtd record <project> --if <snapshot_id>`.
-4. **Prevent check → record races**: Pass `--if <snapshot_id>` (from `gtd check --json`) to `gtd record`. If the repo changed while you were reading, `record` fails without marking it `fresh`.
-5. **Atomic multi-session task coordination**: Publish tasks in `TASKS.md` via `gtd add`. Claim atomically with `gtd claim <id> [--by <owner>]` before starting work; release with `gtd claim <id> --release`; take over after a crash with `gtd claim <id> --force`; mark complete with `gtd done <id>`.
+   - `unobserved` (`needs_code_read: true`): First time seeing this repo. Inspect its structure and run `gtd record <repo> --if <snapshot_id>`.
+5. **Prevent check → record races**: Pass `--if <snapshot_id>` (from `gtd check --json`) to `gtd record`. If the repo changed while you were reading, `record` fails without marking it `fresh`.
+6. **Atomic multi-session task coordination**: Publish tasks via `gtd add` (non-enumerable 6-char hex IDs; supports `--body`/`--stdin` for multi-line details and `--reply`/`--reply-to` to request an automatic reply task on completion). Inspect full task details with `gtd show <id>`. Claim atomically with `gtd claim <id> [--ttl <dur>]` — defaults to a `30m` TTL (minimum `1m`) and issues a lease `claim_token` (never shown in `tasks`/`show`). Renew with `gtd claim <id> --token <tok> [--ttl <dur>]` (rotates to a new token); release with `gtd claim <id> --release --token <tok>`; mark complete with `gtd done <id> --token <tok> [--result <text>|--stdin]`. Expired TTL claims can be taken over automatically without `--force`; use `--force` to take over early.
 
 ## Build
 
@@ -34,19 +35,19 @@ cargo build --release
 
 Global flags (accepted anywhere):
 - `--json`: JSON output (agents should prefer `--json`)
-- `--root <dir>`: GTD workspace directory (defaults to `$GTD_ROOT` or `~/.gtd`)
+- `-A`, `--all-projects`: Operate across all registered projects even inside a repo
+- `--all`: Include quiet `fresh` projects (`check`) or `done` tasks (`tasks`)
+- `--root <dir>`: Override workspace directory
 
 | Command | Purpose |
 | :--- | :--- |
-| `gtd init` | Initialize `~/.gtd` with Git and default `config.toml` (idempotent) |
-| `gtd scan <dir...>` | Discover and register Git repos (single repo or parent dir; respects `[scan]` in `config.toml`) |
-| `gtd check [project\|.] [--all]` | Check repos & active tasks (defaults to `needs_attention: true`; includes `git`, `changes`, `snapshot_id`) |
-| `gtd record [project] [--if <snapshot>]` | Stamp `observed_at`, `HEAD`, and dirty fingerprint into `views/<project>.md` |
-| `gtd add [-p <project>] <title...>` | Add an open task (auto-detects/registers CWD repo if `-p` omitted; else `global`) |
-| `gtd tasks [project\|.] [--all]` | List tasks (default: `open` + `claimed`; `--all` includes `done`) |
-| `gtd claim <id> [--by <who>] [--force\|--release]` | Atomically claim, force take over, or release a task |
-| `gtd done <id>` | Mark a task as `done` (`[x]`) |
-
-## View Document Contract
-
-The block between `<!-- gtd:auto:start -->` and `<!-- gtd:auto:end -->` in `views/<project>.md` is managed exclusively by `gtd record`. Do not edit it manually. Everything outside those markers belongs to the agent and is always preserved verbatim.
+| `gtd init [--name <alias>] [dir]` | Initialize workspace & register repo (runs `git init` if not yet a git repo; requires `--name` on name conflict) |
+| `gtd repos` | List registered repos and active task counts |
+| `gtd prune [--dry-run]` | Remove missing repos and orphaned worktree snapshots |
+| `gtd check [repo\|.] [-A] [--all]` | Check repos & active tasks (defaults to CWD repo inside a repo) |
+| `gtd record [repo] [--if <snapshot>]` | Mark current repo state (`HEAD` + dirty fingerprint) as observed |
+| `gtd add [-p <repo>] <title...> [--body <text>\|--stdin] [--attach <file>]... [--reply\|--reply-to <r>]` | Add an open task (title <= 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply) |
+| `gtd show <id> [--export [dir]]` | Show full task details (`body`, `result`, attachments) and optionally export attachments for multimodal agents |
+| `gtd tasks [repo\|.] [-A] [--all\|--open] [--limit <n>] [--offset <n>]` | List tasks (defaults to CWD repo; `--open` for unclaimed/expired only; supports pagination) |
+| `gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force\|--release]` | Claim (issues lease token), renew with `--token` (rotates token), take over, or release |
+| `gtd done <id> [--token <tok>] [--force] [--result <text>\|--stdin] [--attach <file>]...` | Mark a task as `done` (`[x]`), requiring `--token` if actively claimed; optional result & attachments |

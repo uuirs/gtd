@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
@@ -204,12 +204,106 @@ pub fn is_valid_git_repo(repo: &Path) -> bool {
     )
 }
 
-pub fn detect_git_toplevel(dir: &Path) -> Option<std::path::PathBuf> {
-    let top = run_git_ro_str(dir, &["rev-parse", "--show-toplevel"]).ok()?;
-    if top.is_empty() {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWorktreeInfo {
+    pub worktree_root: PathBuf,
+    pub main_repo_root: PathBuf,
+    pub worktree_name: Option<String>,
+}
+
+fn sanitize_worktree_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        "worktree".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn detect_git_worktree(dir: &Path) -> Option<GitWorktreeInfo> {
+    detect_git_worktree_depth(dir, 0)
+}
+
+fn detect_git_worktree_depth(dir: &Path, depth: usize) -> Option<GitWorktreeInfo> {
+    let out = run_git_ro_str(
+        dir,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-superproject-working-tree",
+        ],
+    )
+    .ok()?;
+    let mut lines = out.lines();
+    let top_raw = lines.next()?.trim();
+    let git_dir_raw = lines.next()?.trim();
+    let common_dir_raw = lines.next()?.trim();
+    let super_raw = lines.next().map(|s| s.trim()).unwrap_or("");
+    if top_raw.is_empty() || git_dir_raw.is_empty() || common_dir_raw.is_empty() {
         return None;
     }
-    std::path::PathBuf::from(top).canonicalize().ok()
+
+    // If inside a Git submodule (including nested submodules), always attribute to the outermost superproject.
+    if depth < 16 && !super_raw.is_empty() {
+        let super_path = PathBuf::from(super_raw);
+        if let Some(outer) = detect_git_worktree_depth(&super_path, depth + 1) {
+            return Some(outer);
+        }
+    }
+
+    let worktree_root = PathBuf::from(top_raw).canonicalize().ok()?;
+    let resolve_git_path = |raw: &str| -> Option<PathBuf> {
+        let p = PathBuf::from(raw);
+        let joined = if p.is_absolute() { p } else { dir.join(p) };
+        joined.canonicalize().ok()
+    };
+    let git_dir = resolve_git_path(git_dir_raw)?;
+    let common_dir = resolve_git_path(common_dir_raw)?;
+
+    if git_dir == common_dir {
+        Some(GitWorktreeInfo {
+            main_repo_root: worktree_root.clone(),
+            worktree_root,
+            worktree_name: None,
+        })
+    } else {
+        let main_repo_root = if common_dir.file_name().and_then(|n| n.to_str()) == Some(".git") {
+            common_dir
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .unwrap_or_else(|| worktree_root.clone())
+        } else {
+            worktree_root.clone()
+        };
+        let worktree_name = sanitize_worktree_name(
+            git_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .or_else(|| worktree_root.file_name().and_then(|n| n.to_str()))
+                .unwrap_or("worktree"),
+        );
+        Some(GitWorktreeInfo {
+            worktree_root,
+            main_repo_root,
+            worktree_name: Some(worktree_name),
+        })
+    }
+}
+
+pub fn detect_git_toplevel(dir: &Path) -> Option<PathBuf> {
+    detect_git_worktree(dir).map(|w| w.worktree_root)
 }
 
 pub fn inspect_git(repo: &Path, cfg: &GitConfig) -> Result<GitSnapshot, String> {

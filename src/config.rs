@@ -5,6 +5,7 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"# GTD configuration (all sections and f
 
 [runtime]
 max_concurrency = 2
+max_attachment_bytes = 20971520
 
 [scan]
 max_depth = 5
@@ -34,16 +35,28 @@ max_file_bytes = 524288
 binary_sniff_bytes = 8000
 top_extensions = 10
 markers = ["TODO", "FIXME", "HACK"]
+
+[policy]
+# Restrict non-interactive (non-TTY, e.g. Agent GUI/CLI) invocations to single-repo worker mode
+# (disables -A/--all-projects, repos, prune, and --force), except inside repos listed in admin_repos.
+restrict_non_tty = true
+# When true, even PTY/TTY invocations default to restricted mode unless GTD_HUMAN=1 is set.
+require_human_env = false
+admin_repos = []
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeConfig {
     pub max_concurrency: usize,
+    pub max_attachment_bytes: u64,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
-        Self { max_concurrency: 2 }
+        Self {
+            max_concurrency: 2,
+            max_attachment_bytes: 20 * 1024 * 1024,
+        }
     }
 }
 
@@ -123,12 +136,30 @@ impl Default for CodeConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyConfig {
+    pub restrict_non_tty: bool,
+    pub require_human_env: bool,
+    pub admin_repos: Vec<String>,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            restrict_non_tty: true,
+            require_human_env: false,
+            admin_repos: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub runtime: RuntimeConfig,
     pub scan: ScanConfig,
     pub git: GitConfig,
     pub code: CodeConfig,
+    pub policy: PolicyConfig,
 }
 
 pub fn config_path(root: &Path) -> PathBuf {
@@ -208,6 +239,9 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
                 let n = parse_usize(&val, line_no)?;
                 cfg.runtime.max_concurrency = n.max(1);
             }
+            ("runtime", "max_attachment_bytes") => {
+                cfg.runtime.max_attachment_bytes = parse_u64(&val, line_no)?;
+            }
             ("scan", "max_depth") => cfg.scan.max_depth = parse_usize(&val, line_no)?,
             ("scan", "skip_hidden") => cfg.scan.skip_hidden = parse_bool(&val, line_no)?,
             ("scan", "follow_symlinks") => cfg.scan.follow_symlinks = parse_bool(&val, line_no)?,
@@ -232,6 +266,16 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
             ("code", "markers") => {
                 let markers = parse_string_array(&val, line_no)?;
                 cfg.code.markers = markers.into_iter().filter(|m| !m.is_empty()).collect();
+            }
+            ("policy", "restrict_non_tty") => {
+                cfg.policy.restrict_non_tty = parse_bool(&val, line_no)?;
+            }
+            ("policy", "require_human_env") => {
+                cfg.policy.require_human_env = parse_bool(&val, line_no)?;
+            }
+            ("policy", "admin_repos") => {
+                let repos = parse_string_array(&val, line_no)?;
+                cfg.policy.admin_repos = repos.into_iter().filter(|r| !r.is_empty()).collect();
             }
             _ => {
                 // Ignore unknown sections/keys for forward compatibility.

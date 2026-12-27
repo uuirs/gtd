@@ -1,34 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::json::JsonValue;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectEntry {
     pub name: String,
     pub path: PathBuf,
     pub tags: Vec<String>,
-}
-
-impl ProjectEntry {
-    pub fn to_json(&self) -> JsonValue {
-        JsonValue::obj(vec![
-            ("name", JsonValue::Str(self.name.clone())),
-            (
-                "path",
-                JsonValue::Str(self.path.to_string_lossy().to_string()),
-            ),
-            (
-                "tags",
-                JsonValue::Array(
-                    self.tags
-                        .iter()
-                        .map(|t| JsonValue::Str(t.clone()))
-                        .collect(),
-                ),
-            ),
-        ])
-    }
 }
 
 pub fn registry_path(root: &Path) -> PathBuf {
@@ -46,10 +23,9 @@ pub fn load_registry(root: &Path) -> Result<Vec<ProjectEntry>, String> {
 }
 
 pub fn save_registry(root: &Path, entries: &[ProjectEntry]) -> Result<(), String> {
-    fs::create_dir_all(root).map_err(|e| format!("failed to create {}: {e}", root.display()))?;
     let path = registry_path(root);
     let content = serialize_projects_toml(entries);
-    fs::write(&path, content).map_err(|e| format!("failed to write {}: {e}", path.display()))
+    crate::atomic_write(&path, &content)
 }
 
 pub fn validate_project_name(name: &str) -> Result<(), String> {

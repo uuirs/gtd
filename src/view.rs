@@ -68,8 +68,31 @@ pub fn view_path(root: &Path, project: &str) -> PathBuf {
     root.join("views").join(format!("{project}.md"))
 }
 
+pub fn worktree_views_dir(root: &Path, project: &str) -> PathBuf {
+    root.join("views").join("worktrees").join(project)
+}
+
+pub fn worktree_view_path(root: &Path, project: &str, worktree: &str) -> PathBuf {
+    worktree_views_dir(root, project).join(format!("{worktree}.md"))
+}
+
+pub fn view_path_for(root: &Path, project: &str, worktree: Option<&str>) -> PathBuf {
+    match worktree {
+        Some(wt) => worktree_view_path(root, project, wt),
+        None => view_path(root, project),
+    }
+}
+
 pub fn load_view(root: &Path, entry: &ProjectEntry) -> Option<ViewDoc> {
-    let path = view_path(root, &entry.name);
+    load_view_for(root, entry, None)
+}
+
+pub fn load_view_for(
+    root: &Path,
+    entry: &ProjectEntry,
+    worktree: Option<&str>,
+) -> Option<ViewDoc> {
+    let path = view_path_for(root, &entry.name, worktree);
     let content = fs::read_to_string(path).ok()?;
     Some(parse_view_doc(&content, entry))
 }
@@ -177,16 +200,19 @@ pub fn render_auto_block(
     out
 }
 
-pub fn write_view(
+pub fn write_view_for(
     root: &Path,
     entry: &ProjectEntry,
+    worktree: Option<&str>,
     meta: &ViewMeta,
     auto_block: &str,
     agent_body: &str,
 ) -> Result<PathBuf, String> {
-    let dir = root.join("views");
-    fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-    let path = view_path(root, &entry.name);
+    let path = view_path_for(root, &entry.name, worktree);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
 
     let mut doc = String::new();
     doc.push_str("---\n");
@@ -216,16 +242,94 @@ pub fn write_view(
         doc.push('\n');
     }
 
-    fs::write(&path, doc).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    crate::atomic_write(&path, &doc)?;
     Ok(path)
+}
+
+/// Removes `views/<project>.md` and any per-worktree views for `<project>`.
+pub fn remove_project_views(root: &Path, project: &str) -> Result<bool, String> {
+    let mut removed = false;
+    let vp = view_path(root, project);
+    if vp.exists() {
+        fs::remove_file(&vp).map_err(|e| format!("failed to remove view for '{project}': {e}"))?;
+        removed = true;
+    }
+    let wt_dir = worktree_views_dir(root, project);
+    if wt_dir.is_dir() {
+        fs::remove_dir_all(&wt_dir)
+            .map_err(|e| format!("failed to remove worktree views for '{project}': {e}"))?;
+        removed = true;
+    }
+    Ok(removed)
+}
+
+/// Prunes orphaned per-worktree views whose underlying worktree path no longer exists.
+pub fn prune_orphan_worktree_views(root: &Path, dry_run: bool) -> usize {
+    let wt_root = root.join("views").join("worktrees");
+    if !wt_root.is_dir() {
+        return 0;
+    }
+    let mut pruned = 0usize;
+    let Ok(proj_dirs) = fs::read_dir(&wt_root) else {
+        return 0;
+    };
+    for proj_entry in proj_dirs.flatten() {
+        let proj_dir = proj_entry.path();
+        if !proj_dir.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&proj_dir) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let file_path = file_entry.path();
+            if !file_path.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&file_path) else {
+                continue;
+            };
+            let recorded_path = extract_frontmatter_path(&content);
+            let is_valid = recorded_path
+                .as_deref()
+                .map(|p| Path::new(p).is_dir())
+                .unwrap_or(false);
+            if !is_valid {
+                if !dry_run {
+                    let _ = fs::remove_file(&file_path);
+                }
+                pruned += 1;
+            }
+        }
+        if !dry_run {
+            let _ = fs::remove_dir(&proj_dir);
+        }
+    }
+    pruned
+}
+
+fn extract_frontmatter_path(content: &str) -> Option<String> {
+    let rest = content.strip_prefix("---\n")?;
+    let end_idx = rest.find("\n---\n")?;
+    for line in rest[..end_idx].lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim() == "path" {
+                let val = unquote_yaml(v.trim());
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
 pub struct ProjectCheckResult {
     pub entry: ProjectEntry,
+    pub worktree: Option<String>,
     pub freshness: Freshness,
     pub stale_reason: Option<StaleReason>,
-    pub view_path: PathBuf,
     pub meta: ViewMeta,
     pub git: Option<GitSnapshot>,
     pub code: Option<CodeSnapshot>,
@@ -250,14 +354,7 @@ impl ProjectCheckResult {
     pub fn to_json(&self) -> JsonValue {
         JsonValue::obj(vec![
             ("project", JsonValue::Str(self.entry.name.clone())),
-            (
-                "path",
-                JsonValue::Str(self.entry.path.to_string_lossy().to_string()),
-            ),
-            (
-                "view_path",
-                JsonValue::Str(self.view_path.to_string_lossy().to_string()),
-            ),
+            ("worktree", JsonValue::opt_str(self.worktree.as_deref())),
             (
                 "tags",
                 JsonValue::Array(

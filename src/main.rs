@@ -68,9 +68,9 @@ use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
 };
 use crate::task::{
-    add_task, claim_task, complete_task, counts_by_project, export_task_attachments, get_task,
-    load_tasks, prune_orphan_attachments, release_task, store_attachment, AddTaskParams,
-    TaskCounts, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
+    add_task, claim_task, complete_task, counts_by_project, export_task_attachments, forward_task,
+    get_task, load_tasks, prune_orphan_attachments, release_task, store_attachment, AddTaskParams,
+    ForwardTaskParams, TaskCounts, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
 };
 use crate::time::{
     format_duration_short, now_rfc3339_utc, now_unix_secs, parse_duration_secs, parse_rfc3339_utc,
@@ -230,6 +230,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "check" => cmd_check(&opts, &cfg, &positional[1..], restricted),
         "record" => cmd_record(&opts, &cfg, &positional[1..], restricted),
         "add" => cmd_add(&opts, &cfg, &positional[1..]),
+        "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
         "tasks" => cmd_tasks(&opts, &positional[1..], restricted),
         "claim" => cmd_claim(&opts, &positional[1..], mode),
@@ -251,8 +252,10 @@ fn print_help(mode: AccessMode) {
                    init [--name <alias>] [dir]                  Register current repo (runs `git init` if not a git repo)\n\
                    check [--all]                                Check current repo changes & active tasks\n\
                    record [--if <snapshot>]                     Mark current repo state observed\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply|--reply-to <r>]\n\
+                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
+                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>]\n\
+                                                                Forward a current repo task (envelope + attachments) to target repo(s)\n\
                    show <id> [--export [dir]]                   Show current repo task details & optionally export attachments\n\
                    tasks [--all|--open] [--limit <n>] [--offset <n>]\n\
                                                                 List current repo tasks (titles & metadata)\n\
@@ -282,23 +285,20 @@ fn print_help(mode: AccessMode) {
                    prune [--dry-run]                            Remove missing repos, orphaned worktrees, and unused attachments\n\
                    check [repo|.] [-A] [--all]                  Check repo changes & active tasks\n\
                    record [repo] [--if <snapshot>]              Mark repo state observed\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply|--reply-to <r>]\n\
+                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Dispatch a task (title <= 256 chars; use --reply for auto-reply)\n\
-                   show <id> [--export [dir]]                   Show details & export attachments for current repo tasks only\n\
+                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
+                                                                Transparently forward/re-route an open task (without opening body/attachments)\n\
                    tasks [repo|.] [-A] [--all|--open] [--limit <n>] [--offset <n>]\n\
-                                                                List tasks across repos (titles & metadata only)\n\
-                   claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]\n\
-                                                                Claim, renew, or release current repo tasks\n\
-                   done <id> [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...\n\
-                                                                Complete current repo tasks\n\n\
+                                                                List tasks across repos (titles & metadata only)\n\n\
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output\n\
                    -A, --all-projects    Operate across all repos (`check`, `tasks` titles only)\n\
                    --all                 Include quiet fresh repos (check) or done tasks (tasks)\n\n\
                  COORDINATOR WORKFLOW:\n\
-                   1. Inspect overview with `gtd repos --json`, `gtd check -A --json`, and `gtd tasks -A --json` (titles only).\n\
-                   2. Dispatch work via `gtd add -p <repo> <title> --body ... --reply`.\n\
-                   3. Inspect completed replies in your own repo queue with `gtd tasks --open` and `gtd show <id> --export`."
+                   1. Inspect the global board with `gtd repos --json`, `gtd check -A --json`, and `gtd tasks -A --json` (titles only).\n\
+                   2. Forward incoming or misrouted tasks with `gtd forward <id> <repo>... [--reply]` without opening their contents.\n\
+                   3. Dispatch new work via `gtd add -p <repo> <title> --reply` and let workers reply back to your queue or original requester."
             );
         }
         AccessMode::Full => {
@@ -313,8 +313,10 @@ fn print_help(mode: AccessMode) {
                    prune [--dry-run]                            Remove missing repos and orphaned worktree snapshots\n\
                    check [repo|.] [-A] [--all]                  Check repo changes & active tasks (CWD repo; requires <repo> or -A outside git)\n\
                    record [repo] [--if <snapshot>]              Mark current repo state observed (defaults to CWD repo)\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply|--reply-to <r>]\n\
+                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
+                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>] [--force]\n\
+                                                                Forward/re-route a task envelope (body + attachments) to target repo(s)\n\
                    show <id> [--export [dir]]                   Show task details (and optionally export attachments to a dir)\n\
                    tasks [repo|.] [-A] [--all|--open] [--limit <n>] [--offset <n>]\n\
                                                                 List tasks (CWD repo; requires <repo> or -A outside git)\n\
@@ -861,7 +863,7 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
     let mut body: Option<String> = None;
     let mut body_stdin = false;
     let mut auto_reply = false;
-    let mut reply_to_explicit: Option<String> = None;
+    let mut reply_to_explicit: Vec<String> = Vec::new();
     let mut attach_paths: Vec<PathBuf> = Vec::new();
     let mut title_parts: Vec<String> = Vec::new();
     let mut idx = 0;
@@ -901,7 +903,7 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
                     .get(idx)
                     .ok_or_else(|| "missing value for --reply-to".to_string())?;
                 validate_project_name(val)?;
-                reply_to_explicit = Some(val.clone());
+                reply_to_explicit.push(val.clone());
             }
             other => title_parts.push(other.to_string()),
         }
@@ -911,12 +913,9 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
     if body.is_some() && body_stdin {
         return Err("cannot combine --body with --stdin".to_string());
     }
-    if auto_reply && reply_to_explicit.is_some() {
-        return Err("cannot combine --reply with --reply-to".to_string());
-    }
     if title_parts.is_empty() {
         return Err(
-            "usage: gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply|--reply-to <repo>] (title max 256 chars)"
+            "usage: gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... (title max 256 chars)"
                 .to_string(),
         );
     }
@@ -940,19 +939,16 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
         None
     };
 
-    let reply_to = if let Some(r) = reply_to_explicit {
-        Some(r)
-    } else if auto_reply {
+    let mut reply_to = reply_to_explicit;
+    if auto_reply {
         let Some(entry) = &cwd_entry else {
             return Err(
                 "--reply requires running inside a Git repo (or pass --reply-to <project>)"
                     .to_string(),
             );
         };
-        Some(entry.name.clone())
-    } else {
-        None
-    };
+        reply_to.push(entry.name.clone());
+    }
 
     if body_stdin {
         body = Some(read_stdin_text()?);
@@ -995,6 +991,138 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    let mut id: Option<String> = None;
+    let mut targets: Vec<String> = Vec::new();
+    let mut auto_reply = false;
+    let mut extra_reply_to: Vec<String> = Vec::new();
+    let mut new_title: Option<String> = None;
+    let mut token: Option<String> = None;
+    let mut force = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--reply" => auto_reply = true,
+            "--reply-to" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --reply-to".to_string())?;
+                validate_project_name(val)?;
+                extra_reply_to.push(val.clone());
+            }
+            "--title" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --title".to_string())?;
+                new_title = Some(val.clone());
+            }
+            "--token" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --token".to_string())?;
+                token = Some(val.clone());
+            }
+            "--force" => force = true,
+            other if id.is_none() => id = Some(other.to_string()),
+            other => {
+                validate_project_name(other)?;
+                targets.push(other.to_string());
+            }
+        }
+        idx += 1;
+    }
+
+    if mode != AccessMode::Full && force {
+        return Err(
+            "'--force' is disabled in non-interactive mode (policy.restrict_non_tty)".to_string(),
+        );
+    }
+    let Some(id) = id else {
+        return Err(
+            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>]"
+                .to_string(),
+        );
+    };
+    if targets.is_empty() {
+        return Err(
+            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>]"
+                .to_string(),
+        );
+    }
+
+    let cwd_entry = try_resolve_project_from_cwd(&opts.root)?;
+    if auto_reply {
+        let Some(entry) = &cwd_entry else {
+            return Err(
+                "--reply requires running inside a Git repo (or pass --reply-to <project>)"
+                    .to_string(),
+            );
+        };
+        extra_reply_to.push(entry.name.clone());
+    }
+
+    let scope_project = match mode {
+        AccessMode::Worker => {
+            let Some(entry) = &cwd_entry else {
+                return Err(
+                    "not inside a target git repository; workers can only forward current repo tasks"
+                        .to_string(),
+                );
+            };
+            Some(entry.name.clone())
+        }
+        AccessMode::AdminNonTty | AccessMode::Full => None,
+    };
+
+    let outcome = forward_task(
+        &opts.root,
+        ForwardTaskParams {
+            id,
+            targets,
+            extra_reply_to,
+            new_title,
+            token,
+            force,
+            scope_project,
+        },
+    )?;
+
+    if opts.json {
+        println!(
+            "{}",
+            JsonValue::obj(vec![
+                ("source_id", JsonValue::Str(outcome.source_id)),
+                ("source_project", JsonValue::Str(outcome.source_project)),
+                (
+                    "tasks",
+                    JsonValue::Array(outcome.tasks.iter().map(|t| t.to_summary_json()).collect()),
+                ),
+            ])
+            .to_pretty_string()
+        );
+    } else if outcome.tasks.len() == 1 {
+        let t = &outcome.tasks[0];
+        println!(
+            "Forwarded task `{}` (`@{}` -> `@{}`): {}",
+            t.id, outcome.source_project, t.project, t.title
+        );
+    } else {
+        println!(
+            "Forwarded task `{}` (`@{}`) to {} repos:",
+            outcome.source_id,
+            outcome.source_project,
+            outcome.tasks.len()
+        );
+        for t in &outcome.tasks {
+            println!("- `{}` (`@{}`): {}", t.id, t.project, t.title);
+        }
+    }
+    Ok(())
+}
+
 fn resolve_task_scope(
     opts: &GlobalOpts,
     mode: AccessMode,
@@ -1015,6 +1143,12 @@ fn resolve_task_scope(
 }
 
 fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    if mode == AccessMode::AdminNonTty {
+        return Err(
+            "'show' is disabled in coordinator mode (admin inspects titles via 'tasks -A' and forwards via 'forward')"
+                .to_string(),
+        );
+    }
     let mut id: Option<String> = None;
     let mut do_export = false;
     let mut export_dir: Option<PathBuf> = None;
@@ -1327,6 +1461,12 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
 }
 
 fn cmd_claim(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    if mode == AccessMode::AdminNonTty {
+        return Err(
+            "'claim' is disabled in coordinator mode (admin forwards tasks via 'forward')"
+                .to_string(),
+        );
+    }
     let id = args.first().ok_or_else(|| {
         "usage: gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]"
             .to_string()
@@ -1471,6 +1611,12 @@ fn cmd_done(
     args: &[String],
     mode: AccessMode,
 ) -> Result<(), String> {
+    if mode == AccessMode::AdminNonTty {
+        return Err(
+            "'done' is disabled in coordinator mode (admin forwards tasks via 'forward'; final replies are completed by a human)"
+                .to_string(),
+        );
+    }
     let mut id: Option<String> = None;
     let mut result: Option<String> = None;
     let mut result_stdin = false;
@@ -2628,6 +2774,99 @@ mod integration_tests {
         assert_eq!(sub_target.entry.name, "my_app");
         assert!(sub_target.worktree_name.is_none());
         assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_admin_transparent_proxy_policy() {
+        let base = env::temp_dir().join(format!("gtd_admin_proxy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let gtd_root = base.join("gtd_ws");
+        let hq_repo = base.join("hq");
+        let svc_a = base.join("svc_a");
+        let svc_b = base.join("svc_b");
+        for d in [&hq_repo, &svc_a, &svc_b] {
+            fs::create_dir_all(d).unwrap();
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(d)
+                .args(["init", "-b", "main"])
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+
+        let root_str = gtd_root.to_string_lossy().to_string();
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            hq_repo.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            svc_a.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            svc_b.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+
+        let t = add_task(
+            &gtd_root,
+            AddTaskParams {
+                project: "hq".into(),
+                title: "route auth refresh to owner".into(),
+                git_head: None,
+                reply_to: vec!["svc_a".into()],
+                body: Some("confidential payload".into()),
+                attachments: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let opts = GlobalOpts {
+            root: gtd_root.clone(),
+            json: false,
+            all: false,
+            all_projects: false,
+        };
+        let cfg = Config::default();
+
+        // AdminNonTty cannot open, claim, or complete even its own repo's tasks
+        assert!(cmd_show(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+        assert!(cmd_claim(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+        assert!(cmd_done(&opts, &cfg, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+
+        // AdminNonTty can transparently forward without opening body, preserving reply_to=[svc_a]
+        cmd_forward(
+            &opts,
+            &[t.id.clone(), "svc_b".into()],
+            AccessMode::AdminNonTty,
+        )
+        .unwrap();
+        let moved = get_task(&gtd_root, &t.id, Some("svc_b")).unwrap();
+        assert_eq!(moved.body.as_deref(), Some("confidential payload"));
+        assert_eq!(moved.reply_to, vec!["svc_a".to_string()]);
+
+        // AdminNonTty can also re-route an unclaimed task already in svc_b to svc_a
+        cmd_forward(
+            &opts,
+            &[t.id.clone(), "svc_a".into()],
+            AccessMode::AdminNonTty,
+        )
+        .unwrap();
+        let rerouted = get_task(&gtd_root, &t.id, Some("svc_a")).unwrap();
+        assert_eq!(rerouted.body.as_deref(), Some("confidential payload"));
+        assert!(rerouted.reply_to.is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }

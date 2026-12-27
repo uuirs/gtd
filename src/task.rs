@@ -83,7 +83,7 @@ pub struct TaskItem {
     pub claim_token: Option<String>,
     pub title: String,
     pub git_head: Option<String>,
-    pub reply_to: Option<String>,
+    pub reply_to: Vec<String>,
     pub body: Option<String>,
     pub result: Option<String>,
     pub attachments: Vec<AttachmentRef>,
@@ -95,9 +95,27 @@ pub struct AddTaskParams {
     pub project: String,
     pub title: String,
     pub git_head: Option<String>,
-    pub reply_to: Option<String>,
+    pub reply_to: Vec<String>,
     pub body: Option<String>,
     pub attachments: Vec<AttachmentRef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForwardTaskParams {
+    pub id: String,
+    pub targets: Vec<String>,
+    pub extra_reply_to: Vec<String>,
+    pub new_title: Option<String>,
+    pub token: Option<String>,
+    pub force: bool,
+    pub scope_project: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForwardTaskOutcome {
+    pub source_id: String,
+    pub source_project: String,
+    pub tasks: Vec<TaskItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,7 +130,7 @@ pub struct ClaimTaskOutcome {
 pub struct CompleteTaskOutcome {
     pub task: TaskItem,
     #[allow(dead_code)]
-    pub reply_task: Option<TaskItem>,
+    pub reply_tasks: Vec<TaskItem>,
 }
 
 impl TaskItem {
@@ -221,8 +239,14 @@ impl TaskItem {
         if let Some(head) = self.git_head.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  git: `{head}`\n"));
         }
-        if let Some(reply_to) = self.reply_to.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str(&format!("  reply_to: `@{reply_to}`\n"));
+        if !self.reply_to.is_empty() {
+            let joined = self
+                .reply_to
+                .iter()
+                .map(|r| format!("`@{r}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("  reply_to: {joined}\n"));
         }
         if let Some(body) = self.body.as_deref().filter(|s| !s.is_empty()) {
             out.push_str("  body: |\n");
@@ -599,19 +623,21 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
             "task title exceeds {MAX_TITLE_CHARS} characters (got {char_len}); put details in --body or --stdin"
         ));
     }
-    let reply_to = params.reply_to.and_then(|r| {
-        let t = r.trim();
+    let mut reply_to = Vec::new();
+    for raw in params.reply_to {
+        let t = raw.trim();
         if t.is_empty() {
-            None
-        } else {
-            Some(t.to_string())
+            continue;
         }
-    });
-    if reply_to.as_deref() == Some(params.project.as_str()) {
-        return Err(format!(
-            "reply target cannot be the same as task project '{}'",
-            params.project
-        ));
+        if t == params.project {
+            return Err(format!(
+                "reply target cannot be the same as task project '{}'",
+                params.project
+            ));
+        }
+        if !reply_to.iter().any(|r: &String| r == t) {
+            reply_to.push(t.to_string());
+        }
     }
     let git_head = params.git_head.and_then(|h| {
         let t = h.trim();
@@ -844,44 +870,180 @@ pub fn complete_task(
     }
     let updated = items[pos].clone();
 
-    let mut reply_task = None;
+    let mut reply_tasks = Vec::new();
     if !was_done {
-        if let Some(target_proj) = updated.reply_to.as_deref() {
-            if !target_proj.is_empty() && target_proj != updated.project {
-                let reply_title =
-                    format!("[reply @{}#{}] {}", updated.project, updated.id, updated.title);
-                let reply_id = generate_task_id(&items, target_proj, &reply_title);
-                let date: String = now_rfc3339_utc().chars().take(10).collect();
-                let reply_body = updated
-                    .result
-                    .clone()
-                    .or_else(|| Some(format!("Task #{} (@{}) marked done.", updated.id, updated.project)));
-                let reply = TaskItem {
-                    id: reply_id,
-                    status: TaskStatus::Open,
-                    date,
-                    project: target_proj.to_string(),
-                    owner: None,
-                    claim_expires_at: None,
-                    claim_token: None,
-                    title: reply_title,
-                    git_head: None,
-                    reply_to: None,
-                    body: reply_body,
-                    result: None,
-                    attachments: updated.result_attachments.clone(),
-                    result_attachments: Vec::new(),
-                };
-                items.push(reply.clone());
-                reply_task = Some(reply);
+        let date: String = now_rfc3339_utc().chars().take(10).collect();
+        let reply_title = format!("[reply @{}#{}] {}", updated.project, updated.id, updated.title);
+        let reply_body = updated
+            .result
+            .clone()
+            .or_else(|| Some(format!("Task #{} (@{}) marked done.", updated.id, updated.project)));
+        for target_proj in &updated.reply_to {
+            if target_proj.is_empty() || target_proj == &updated.project {
+                continue;
             }
+            let reply_id = generate_task_id(&items, target_proj, &reply_title);
+            let reply = TaskItem {
+                id: reply_id,
+                status: TaskStatus::Open,
+                date: date.clone(),
+                project: target_proj.clone(),
+                owner: None,
+                claim_expires_at: None,
+                claim_token: None,
+                title: reply_title.clone(),
+                git_head: None,
+                reply_to: Vec::new(),
+                body: reply_body.clone(),
+                result: None,
+                attachments: updated.result_attachments.clone(),
+                result_attachments: Vec::new(),
+            };
+            items.push(reply.clone());
+            reply_tasks.push(reply);
         }
     }
 
     save_tasks_unlocked(root, &items)?;
     Ok(CompleteTaskOutcome {
         task: updated,
-        reply_task,
+        reply_tasks,
+    })
+}
+
+/// Forward (re-route / fan-out) a task envelope (`body` + `attachments`) without exposing contents.
+/// Preserves existing `reply_to` targets and optionally appends `extra_reply_to`.
+pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTaskOutcome, String> {
+    let mut targets = Vec::new();
+    for raw in params.targets {
+        let t = raw.trim();
+        if !t.is_empty() && !targets.iter().any(|x: &String| x == t) {
+            targets.push(t.to_string());
+        }
+    }
+    if targets.is_empty() {
+        return Err("at least one target project is required".to_string());
+    }
+
+    let cleaned_title = match params.new_title {
+        Some(raw) => {
+            let trimmed = raw.trim().replace('\n', " ");
+            if trimmed.is_empty() {
+                return Err("task title cannot be empty".to_string());
+            }
+            let char_len = trimmed.chars().count();
+            if char_len > MAX_TITLE_CHARS {
+                return Err(format!(
+                    "task title exceeds {MAX_TITLE_CHARS} characters (got {char_len})"
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let now = now_unix_secs();
+    let _lock = TaskLock::acquire(root)?;
+    let mut items = load_tasks(root)?;
+    let pos = items
+        .iter()
+        .position(|it| ids_match(&it.id, &params.id))
+        .ok_or_else(|| format!("task '{}' not found", params.id))?;
+    if let Some(proj) = params.scope_project.as_deref() {
+        if items[pos].project != proj {
+            return Err(format!("task '{}' not found", params.id));
+        }
+    }
+
+    if items[pos].status == TaskStatus::Done {
+        return Err(format!("cannot forward completed task '{}'", items[pos].id));
+    }
+    if items[pos].status == TaskStatus::Claimed
+        && !params.force
+        && !items[pos].is_claim_expired_at(now)
+        && params.token.as_deref() != items[pos].claim_token.as_deref()
+    {
+        return Err(format!(
+            "task '{}' is claimed; pass --token <token> to forward (or --force)",
+            items[pos].id
+        ));
+    }
+
+    let source_id = items[pos].id.clone();
+    let source_project = items[pos].project.clone();
+
+    let mut merged_reply_to = items[pos].reply_to.clone();
+    for raw in &params.extra_reply_to {
+        let t = raw.trim();
+        if !t.is_empty() && !merged_reply_to.iter().any(|r| r == t) {
+            merged_reply_to.push(t.to_string());
+        }
+    }
+
+    if targets.len() == 1 {
+        let target = &targets[0];
+        if target == &source_project && params.extra_reply_to.is_empty() && cleaned_title.is_none() {
+            return Err(format!(
+                "task '{source_id}' is already in project '{target}'"
+            ));
+        }
+        let item = &mut items[pos];
+        item.project = target.clone();
+        item.status = TaskStatus::Open;
+        item.owner = None;
+        item.claim_expires_at = None;
+        item.claim_token = None;
+        if let Some(t) = cleaned_title {
+            item.title = t;
+        }
+        item.reply_to = merged_reply_to
+            .into_iter()
+            .filter(|r| r != target)
+            .collect();
+        let updated = item.clone();
+        save_tasks_unlocked(root, &items)?;
+        return Ok(ForwardTaskOutcome {
+            source_id,
+            source_project,
+            tasks: vec![updated],
+        });
+    }
+
+    let src = items.remove(pos);
+    let effective_title = cleaned_title.unwrap_or(src.title);
+    let mut created = Vec::with_capacity(targets.len());
+    for target in targets {
+        let new_id = generate_task_id(&items, &target, &effective_title);
+        let target_reply_to: Vec<String> = merged_reply_to
+            .iter()
+            .filter(|r| *r != &target)
+            .cloned()
+            .collect();
+        let cloned = TaskItem {
+            id: new_id,
+            status: TaskStatus::Open,
+            date: src.date.clone(),
+            project: target,
+            owner: None,
+            claim_expires_at: None,
+            claim_token: None,
+            title: effective_title.clone(),
+            git_head: src.git_head.clone(),
+            reply_to: target_reply_to,
+            body: src.body.clone(),
+            result: None,
+            attachments: src.attachments.clone(),
+            result_attachments: Vec::new(),
+        };
+        items.push(cloned.clone());
+        created.push(cloned);
+    }
+
+    save_tasks_unlocked(root, &items)?;
+    Ok(ForwardTaskOutcome {
+        source_id,
+        source_project,
+        tasks: created,
     })
 }
 
@@ -966,13 +1128,17 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
                     }
                     continue;
                 } else if let Some(val) = indented.strip_prefix("reply_to:") {
-                    let v = val.trim();
-                    let raw = parse_backtick_token(v)
-                        .map(|(tok, _)| tok)
-                        .unwrap_or(v);
-                    let cleaned = raw.strip_prefix('@').unwrap_or(raw).trim();
-                    if !cleaned.is_empty() {
-                        current.reply_to = Some(cleaned.to_string());
+                    for part in val.split(',') {
+                        let v = part.trim();
+                        let raw = parse_backtick_token(v)
+                            .map(|(tok, _)| tok)
+                            .unwrap_or(v);
+                        let cleaned = raw.strip_prefix('@').unwrap_or(raw).trim();
+                        if !cleaned.is_empty()
+                            && !current.reply_to.iter().any(|r| r == cleaned)
+                        {
+                            current.reply_to.push(cleaned.to_string());
+                        }
                     }
                     continue;
                 } else if let Some(val) = indented.strip_prefix("attach:") {
@@ -1054,7 +1220,7 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             claim_token: None,
             title,
             git_head: None,
-            reply_to: None,
+            reply_to: Vec::new(),
             body: None,
             result: None,
             attachments: Vec::new(),
@@ -1117,7 +1283,7 @@ mod tests {
                 project: "sam".into(),
                 title: "first task".into(),
                 git_head: Some("abc1234".into()),
-                reply_to: Some("host".into()),
+                reply_to: vec!["host".into()],
                 body: Some("line 1\n\nline 2".into()),
                 attachments: Vec::new(),
             },
@@ -1129,7 +1295,7 @@ mod tests {
                 project: "global".into(),
                 title: "global task".into(),
                 git_head: None,
-                reply_to: None,
+                reply_to: Vec::new(),
                 body: None,
                 attachments: Vec::new(),
             },
@@ -1141,7 +1307,7 @@ mod tests {
                 project: "sam".into(),
                 title: "second task".into(),
                 git_head: None,
-                reply_to: None,
+                reply_to: Vec::new(),
                 body: None,
                 attachments: Vec::new(),
             },
@@ -1161,7 +1327,7 @@ mod tests {
                 project: "sam".into(),
                 title: "self reply".into(),
                 git_head: None,
-                reply_to: Some("sam".into()),
+                reply_to: vec!["sam".into()],
                 body: None,
                 attachments: Vec::new(),
             }
@@ -1175,7 +1341,7 @@ mod tests {
                 project: "sam".into(),
                 title: "测".repeat(MAX_TITLE_CHARS + 1),
                 git_head: None,
-                reply_to: None,
+                reply_to: Vec::new(),
                 body: None,
                 attachments: Vec::new(),
             }
@@ -1185,7 +1351,7 @@ mod tests {
         // Round-trip multiline body, metadata, and project scoping
         let fetched = get_task(&dir, &t1.id, Some("sam")).unwrap();
         assert_eq!(fetched.git_head.as_deref(), Some("abc1234"));
-        assert_eq!(fetched.reply_to.as_deref(), Some("host"));
+        assert_eq!(fetched.reply_to, vec!["host".to_string()]);
         assert_eq!(fetched.body.as_deref(), Some("line 1\n\nline 2"));
         assert!(get_task(&dir, &t1.id, Some("other")).is_err());
 
@@ -1293,7 +1459,8 @@ mod tests {
             Some("exported staticIcon(id:)")
         );
         assert_eq!(outcome.task.result_attachments.len(), 1);
-        let reply = outcome.reply_task.expect("expected auto-reply task");
+        assert_eq!(outcome.reply_tasks.len(), 1);
+        let reply = &outcome.reply_tasks[0];
         assert_eq!(reply.id.len(), 6);
         assert_eq!(reply.project, "host");
         assert_eq!(reply.status, TaskStatus::Open);
@@ -1312,7 +1479,7 @@ mod tests {
 
         // Completing an already-done task does not duplicate the auto-reply
         let repeat = complete_task(&dir, &t1.id, None, Vec::new(), None, false, Some("sam")).unwrap();
-        assert!(repeat.reply_task.is_none());
+        assert!(repeat.reply_tasks.is_empty());
 
         // Counts only include open & claimed
         let counts = counts_by_project(&load_tasks(&dir).unwrap());
@@ -1337,6 +1504,151 @@ mod tests {
                 claimed: 0
             })
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_forward_passthrough_fanout_and_multi_reply() {
+        let dir = env::temp_dir().join(format!("gtd_forward_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let att_src = dir.join("spec.txt");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&att_src, b"openapi-spec-content").unwrap();
+        let att = store_attachment(&dir, &att_src, 1024 * 1024).unwrap();
+
+        // 1. A adds task to B with --reply (reply_to = [A]). B claims it, then forwards to C with --token (transparent: reply_to stays [A]).
+        let t = add_task(
+            &dir,
+            AddTaskParams {
+                project: "b".into(),
+                title: "fix login timeout".into(),
+                git_head: Some("111aaaa".into()),
+                reply_to: vec!["a".into()],
+                body: Some("secret payload from A".into()),
+                attachments: vec![att.clone()],
+            },
+        )
+        .unwrap();
+
+        let claimed = claim_task(&dir, &t.id, "worker-b", false, Some(600), None, Some("b")).unwrap();
+        // Forward without token fails while actively claimed
+        assert!(forward_task(
+            &dir,
+            ForwardTaskParams {
+                id: t.id.clone(),
+                targets: vec!["c".into()],
+                extra_reply_to: Vec::new(),
+                new_title: None,
+                token: None,
+                force: false,
+                scope_project: Some("b".into()),
+            }
+        )
+        .is_err());
+
+        // Forward with valid token succeeds, resets lease, preserves body/attachments/reply_to=[a]
+        let fwd = forward_task(
+            &dir,
+            ForwardTaskParams {
+                id: t.id.clone(),
+                targets: vec!["c".into()],
+                extra_reply_to: Vec::new(),
+                new_title: None,
+                token: Some(claimed.claim_token),
+                force: false,
+                scope_project: Some("b".into()),
+            }
+        )
+        .unwrap();
+        assert_eq!(fwd.tasks.len(), 1);
+        assert_eq!(fwd.tasks[0].id, t.id);
+        assert_eq!(fwd.tasks[0].project, "c");
+        assert_eq!(fwd.tasks[0].status, TaskStatus::Open);
+        assert_eq!(fwd.tasks[0].claim_token, None);
+        assert_eq!(fwd.tasks[0].body.as_deref(), Some("secret payload from A"));
+        assert_eq!(fwd.tasks[0].attachments.len(), 1);
+        assert_eq!(fwd.tasks[0].reply_to, vec!["a".to_string()]);
+
+        // 2. Now admin forwards from C to D and appends itself ("hq") to reply_to -> [a, hq]
+        let fwd2 = forward_task(
+            &dir,
+            ForwardTaskParams {
+                id: t.id.clone(),
+                targets: vec!["d".into()],
+                extra_reply_to: vec!["hq".into()],
+                new_title: Some("fix login timeout (routed to d)".into()),
+                token: None,
+                force: false,
+                scope_project: None,
+            }
+        )
+        .unwrap();
+        assert_eq!(fwd2.tasks[0].project, "d");
+        assert_eq!(fwd2.tasks[0].reply_to, vec!["a".to_string(), "hq".to_string()]);
+
+        // D completes -> notifies BOTH a and hq
+        let done = complete_task(
+            &dir,
+            &t.id,
+            Some("fixed in d".into()),
+            vec![att.clone()],
+            None,
+            false,
+            Some("d"),
+        )
+        .unwrap();
+        assert_eq!(done.reply_tasks.len(), 2);
+        let reply_projects: Vec<&str> = done.reply_tasks.iter().map(|r| r.project.as_str()).collect();
+        assert_eq!(reply_projects, vec!["a", "hq"]);
+        assert_eq!(done.reply_tasks[0].body.as_deref(), Some("fixed in d"));
+        assert_eq!(done.reply_tasks[1].body.as_deref(), Some("fixed in d"));
+        assert_eq!(done.reply_tasks[0].attachments.len(), 1);
+        assert_eq!(done.reply_tasks[1].attachments.len(), 1);
+
+        // Completed task cannot be forwarded
+        assert!(forward_task(
+            &dir,
+            ForwardTaskParams {
+                id: t.id.clone(),
+                targets: vec!["e".into()],
+                extra_reply_to: Vec::new(),
+                new_title: None,
+                token: None,
+                force: true,
+                scope_project: None,
+            }
+        )
+        .is_err());
+
+        // 3. Fan-out forward to multiple targets removes source and clones payload to each target
+        let hq_reply_id = done.reply_tasks[1].id.clone();
+        let fanout = forward_task(
+            &dir,
+            ForwardTaskParams {
+                id: hq_reply_id.clone(),
+                targets: vec!["web".into(), "ios".into()],
+                extra_reply_to: vec!["hq".into()],
+                new_title: None,
+                token: None,
+                force: false,
+                scope_project: None,
+            }
+        )
+        .unwrap();
+        assert_eq!(fanout.tasks.len(), 2);
+        assert_eq!(fanout.tasks[0].project, "web");
+        assert_eq!(fanout.tasks[1].project, "ios");
+        assert_ne!(fanout.tasks[0].id, fanout.tasks[1].id);
+        assert_eq!(fanout.tasks[0].body.as_deref(), Some("fixed in d"));
+        assert_eq!(fanout.tasks[1].body.as_deref(), Some("fixed in d"));
+        assert_eq!(fanout.tasks[0].attachments.len(), 1);
+        assert_eq!(fanout.tasks[1].attachments.len(), 1);
+        assert_eq!(fanout.tasks[0].reply_to, vec!["hq".to_string()]);
+        assert_eq!(fanout.tasks[1].reply_to, vec!["hq".to_string()]);
+        // Original hq reply task was removed
+        assert!(get_task(&dir, &hq_reply_id, None).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

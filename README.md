@@ -88,11 +88,35 @@ Registration requires an existing Git working tree. On detection failure, GTD ex
 
 Initializing the GTD storage directory itself requires no Git installation. GTD never runs `git init`.
 
+## Daily handoffs
+
+Use `gtd handoff` inside a project to leave decisions, evidence and next steps for a new session. No task, claim token or prior read is required. The current project and its linked worktrees share the same log.
+
+Both reads and writes require a Git repository rooted at the GTD workspace. If you choose to enable handoffs, initialize it yourself once with `git init ~/.gtd` (substitute your workspace when using `GTD_ROOT` or `--root`). Configure a Git author identity for commits. Use a trusted workspace because normal Git hooks apply. Other GTD commands can still use an unversioned workspace.
+
+```bash
+gtd handoff "Retry cap is 3. See src/retry.rs. Next, check the timeout test."
+gtd handoff --stdin <<'EOF'
+- Fixed the timeout test.
+- Next, verify the retry cap against the release branch.
+EOF
+
+gtd handoff                 # latest day with entries
+gtd handoff --days 3        # last three days with entries
+gtd handoff --limit 5       # last five entries across days
+gtd handoff --days 3 --limit 5 --json
+```
+
+Each new entry appends to `handoffs/<repo>/YYYY-MM-DD.md` in the workspace using local time. GTD commits only that file and never pushes. Repeating the same text on the same day skips the commit. Trailing line breaks are ignored. Append a correction to supersede an earlier entry. Avoid secrets and raw transcripts because earlier entries remain in Git history.
+
+Reads return the selected entries in chronological order. JSON reads contain `repo` and `days` (Markdown strings, empty array if none). Writes return `repo` and `appended`. If the daily file has pending edits, resolve those edits before retrying.
+
 ## Commands
 
 Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (operate across all projects even inside a repo), `--all` (include closed tasks), `--root <dir>` (override workspace directory).
 
 - `gtd init [--name <alias>] [dir]` — register an existing Git working tree. If you want to create a new repository, run `git init` in the target directory first.
+- [`gtd handoff`](#daily-handoffs) — read recent entries or append with a quoted message or `--stdin`.
 - `gtd repos` — list registered repos and active task counts
 - `gtd prune [--dry-run]` — remove missing repos
 - `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)

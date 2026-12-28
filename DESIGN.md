@@ -29,6 +29,7 @@ Agents interact strictly via CLI commands and do not read or edit these files di
 ├── .gitignore                   # Ignores .DS_Store, .tasks.lock, .tasks.tmp.*
 ├── config.toml                  # Optional settings ([runtime], [policy])
 ├── projects.toml                # Logical repo registry (name, abs path, optional tags)
+├── handoffs/<repo>/YYYY-MM-DD.md  # Daily entries in local time, versioned by workspace Git
 ├── TASKS.md                     # Authoritative local task queue ([x]it! 5-state: [ ] [@] [x] [~] [?])
 └── attachments/                 # Content-addressed multimodal attachment blobs (GC'd by `gtd prune`)
 ```
@@ -67,9 +68,17 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 - **Concurrency & Crash Recovery**: All mutating task commands acquire `.tasks.lock` (`O_CREAT | O_EXCL`) and write via crash-safe `atomic_write` (temp file + `fsync` + atomic `rename` + parent dir `fsync`). Lockfiles older than `10s` (e.g. after `SIGKILL`) are automatically cleaned up to prevent permanent deadlocks.
 - **External Orchestrator JSON Protocol**: All commands support `--json`. On failure under `--json`, `gtd` emits `{"code": "<machine_code>", "error": "<message>"}` to `stderr` with non-zero exit status, using stable codes (`claim_conflict`, `invalid_token`, `already_closed`, `not_found`, `lock_timeout`, `policy_denied`, `git_unavailable`, `not_git_repository`, `git_access_denied`, `git_detection_failed`, `invalid_argument`, `error`).
 
-## 6. Proposal: Opt-in knowledge handoff between sessions
+## 6. Daily handoff log
 
-A user can start a fresh session and ask about past work without reopening the old conversation. This section describes a proposed capability. The current CLI has no knowledge store or recall command.
+`gtd handoff` uses the logical repo resolved from the current directory, including worktrees and submodules. It accepts no project override, task ID or lease token. Read and write operations require the workspace itself to be a Git working tree root. A missing workspace repository returns `handoff_git_required`. GTD never initializes or pushes it.
+
+- **Write** — Append a timestamped Markdown entry to the local calendar day. An HTML comment holds the SHA-256 digest of the body without trailing line breaks. An identical digest on the same day skips the write. Corrections are new entries. No automatic summary or carry-over occurs at midnight.
+- **Read** — Select the latest nonempty day by default. `--days N` selects the latest N recorded dates. `--limit N` takes the last N entries within the selection, across all dates if used alone. Display oldest first.
+- **Concurrency** — A workspace Git directory file lock serializes GTD handoff operations, including across projects, with a ten-second wait limit. GTD refuses pending changes to the daily path and writes via atomic replacement. A path-limited Git commit keeps unrelated staged changes out. On ordinary commit failure GTD restores the previous file or removes the new one. If a hook or external process changes it, inspect the workspace before retrying. An interrupted process may leave pending edits that also require inspection.
+
+## 7. Proposal: Opt-in knowledge handoff between sessions
+
+A user can start a fresh session and ask about past work without reopening the old conversation. The daily log supports manual capture and chronological retrieval. Automated lifecycle hooks and topic-based recall remain proposals.
 
 ### Capture at session end
 
@@ -84,4 +93,4 @@ A user can start a fresh session and ask about past work without reopening the o
 - Verify relevant paths, symbols and external dependencies on demand. If evidence is unavailable, report unknown validity. Preserve historical decisions even when their implementation changes.
 - Example: a new session asks why a retry was capped. Retrieve the decision and its test reference. If the retry code changed, verify the current cap before quoting it. The original rationale remains discoverable.
 
-The host owns lifecycle hooks and consent UI. The agent selects and interprets knowledge. Storage and lookup are proposed extensions. No background daemon, automatic history injection or target-repo writes are required.
+The host owns lifecycle hooks and consent UI. The agent selects and interprets knowledge. The CLI already stores daily entries. Topic indexing remains a proposed extension. No background daemon, automatic history injection or target-repo writes are required.

@@ -1,5 +1,6 @@
 mod config;
 mod git_ro;
+mod handoff;
 mod hash;
 mod json;
 mod registry;
@@ -77,6 +78,8 @@ struct GlobalOpts {
 
 fn classify_error_code(msg: &str) -> &'static str {
     match msg {
+        handoff::SETUP => return "handoff_git_required",
+        "timed out waiting for handoff lock" => return "lock_timeout",
         git_ro::UNAVAILABLE => return "git_unavailable",
         git_ro::NOT_REPO => return "not_git_repository",
         git_ro::DENIED => return "git_access_denied",
@@ -250,6 +253,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
 
     match positional[0].as_str() {
+        "handoff" => handoff::run(&opts, &positional[1..]),
         "repos" => {
             if restricted {
                 return Err(
@@ -288,6 +292,8 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
+                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
+                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
@@ -317,6 +323,8 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
+                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
+                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
@@ -343,6 +351,8 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
+                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
+                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\

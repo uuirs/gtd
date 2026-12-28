@@ -382,6 +382,38 @@ fn print_help(mode: AccessMode) {
             );
         }
     }
+    println!(
+        r#"
+HANDOFF READ OPTIONS (N must be a positive integer):
+  --limit N    Read the last N handoff entries across days.
+  --days N     Search the N most recent days with entries.
+  Together, --limit caps the total across the selected days.
+  With neither option, read all entries from the latest day with records.
+
+SESSION HANDOFF FOR AGENTS (no skill or task required):
+  When the user requests a handoff, use the current repo by default.
+  For a named repo, add -p <repo> to BOTH commands. Never fall back on error.
+  1. Read recent entries with `gtd handoff --limit 5 --json`. Stop if the read fails.
+  2. Compare this session with those entries. Skip writing if nothing material changed.
+     Summarize only new decisions and reasons, corrections, verified results and
+     remaining work with a concrete next step. Cite relevant commits or relative paths.
+     Omit secrets, claim tokens, raw transcripts and bulk logs.
+  3. Send the summary as literal text to `gtd handoff --stdin --json`.
+     GTD commits new entries automatically. Report appended=true (saved) or
+     appended=false (already recorded today). Never push the workspace.
+  If handoff_git_required occurs, ask the user to initialize the GTD workspace
+  themselves (default: git init ~/.gtd).
+
+FRESH SESSION FOR AGENTS ($gtd fresh, host workflow only):
+  1. Only on explicit request, perform the current project handoff above.
+     Continue if saved, already recorded or no update was needed. Stop on errors.
+  2. Open one independent session in the same project and working directory.
+     Keep this session open. Never fork or copy chat history.
+  3. Send only `$gtd` if the skill is installed. Otherwise send this prompt:
+     Run `gtd handoff --limit 5 --json` and `gtd tasks --json` independently.
+     Summarize decisions, reasons, open work and the next step without making changes.
+  If the host cannot open a session, give the user the prompt to run manually."#
+    );
 }
 
 fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {

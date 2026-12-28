@@ -97,21 +97,30 @@ Use these prompts in Codex. Unqualified project requests use the current Git rep
 | Prompt | Behavior |
 | --- | --- |
 | `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
-| `$gtd help` | Show all eight prompts and their read or write behavior without accessing project data. |
+| `$gtd help` | Show all nine prompts and their read or write behavior without accessing project data. |
 | `$gtd repos` | List registered aliases and active task counts. |
 | `$gtd -p <repo>` | Summarize the named project’s five latest handoff entries without querying tasks. |
 | `$gtd next` | Recommend an available task without claiming it. |
 | `$gtd status` | Summarize progress including closed tasks and blockers. |
 | `$gtd handoff` | Compare the current session with recent entries and append new information using `gtd handoff --stdin`. Skip empty updates. |
 | `$gtd handoff -p <repo>` | Append only session updates relevant to the named project. |
+| `$gtd fresh` | Perform a current-project handoff, then start an independent session with `$gtd`. |
 
-Only the two handoff prompts write entries. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
+Both handoff prompts and `$gtd fresh` can write entries. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
 
 After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
 
 For example, `$gtd -p api` reads recent entries and `$gtd handoff -p api` records a session update. Use an alias from `$gtd repos`.
 
+### Fresh session
+
+Ask the agent to run `$gtd fresh` to start over in the same project without copying chat history. The original conversation stays open. A duplicate or an empty update still allows a fresh start. A failed handoff stops the workflow.
+
+The host creates the session. There is no `gtd fresh` shell command. Agents without the skill can follow `gtd --help` for a read-only recovery prompt. If session creation is unavailable, open a new conversation in the same directory and use that prompt or `$gtd`.
+
 ## Daily handoffs
+
+Agents can follow the session handoff workflow in `gtd --help` without installing a skill. When asked to record a handoff, compare the session against recent entries, then send only new decisions, rationale, verified results and next steps to `gtd handoff --stdin --json`. Skip empty updates.
 
 All modes can list registered aliases with `gtd repos` and read or append one named handoff from any directory. Use an existing alias. Unknown aliases fail without fallback. A bare positional argument is always a message. Task access rules still apply.
 

@@ -24,6 +24,10 @@ Use `$gtd help` for usage without accessing project data, `$gtd repos` for disco
 
 Use `$gtd` for recent handoffs and outstanding tasks, `$gtd next` for a recommendation or `$gtd status` for progress. These prompts do not change tasks or append entries. An explicit `$gtd handoff` authorizes an incremental session entry unless a preview is requested. Skip empty updates.
 
+## Fresh session
+
+Only on explicit request (`$gtd fresh`), follow the current-project handoff workflow below. Stop on failure. After success, a duplicate or no material change, open one independent session in this same project and directory with only `$gtd`. Keep the original open and omit chat history. See `gtd --help` for the skill-free prompt and manual fallback.
+
 ## Session handoff
 
 All modes support `gtd repos` for discovery. Only when explicitly requested, use `gtd handoff -p <repo>` for a registered alias. For cross-project writes, use the same alias for the comparison read and append. Keep unrelated project context out.

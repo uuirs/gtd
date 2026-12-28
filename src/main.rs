@@ -68,9 +68,9 @@ use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
 };
 use crate::task::{
-    add_task, claim_task, complete_task, counts_by_project, export_task_attachments, forward_task,
+    add_task, claim_task, close_task, counts_by_project, export_task_attachments, forward_task,
     get_task, load_tasks, prune_orphan_attachments, release_task, store_attachment, AddTaskParams,
-    ForwardTaskParams, TaskCounts, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
+    CloseResolution, ForwardTaskParams, TaskCounts, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
 };
 use crate::time::{
     format_duration_short, now_rfc3339_utc, now_unix_secs, parse_duration_secs, parse_rfc3339_utc,
@@ -229,12 +229,12 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         }
         "check" => cmd_check(&opts, &cfg, &positional[1..], restricted),
         "record" => cmd_record(&opts, &cfg, &positional[1..], restricted),
-        "add" => cmd_add(&opts, &cfg, &positional[1..]),
+        "add" => cmd_add(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
-        "tasks" => cmd_tasks(&opts, &positional[1..], restricted),
+        "tasks" => cmd_tasks(&opts, &positional[1..], mode),
         "claim" => cmd_claim(&opts, &positional[1..], mode),
-        "done" => cmd_done(&opts, &cfg, &positional[1..], mode),
+        "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
         other => Err(format!("unknown command '{other}'. Run `gtd --help`.")),
     }
 }
@@ -261,16 +261,16 @@ fn print_help(mode: AccessMode) {
                                                                 List current repo tasks (titles & metadata)\n\
                    claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--release]\n\
                                                                 Claim (default TTL 30m, min 1m; issues lease token), renew, or release\n\
-                   done <id> [--token <tok>] [--result <text>|--stdin] [--attach <file>]...\n\
-                                                                Mark a task done (requires --token if actively claimed)\n\n\
+                   close <id> [--reject|--blocked] [--token <tok>] [--result <text>|--stdin] [--attach <file>]...\n\
+                                                                Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
                  GLOBAL FLAGS:\n\
                    --json    Machine-readable JSON output\n\
-                   --all     Include fresh status (check) or done tasks (tasks)\n\n\
+                   --all     Include fresh status (check) or closed tasks (tasks)\n\n\
                  WORKFLOW:\n\
                    1. Run `gtd check --json` and `gtd tasks --open --json` in the current repo.\n\
                    2. Skip re-reading code when `needs_code_read` is false.\n\
                    3. Claim with `gtd claim <id> --ttl 30m --json` (save `claim_token`).\n\
-                   4. Renew with `--token <tok>`, finish with `gtd record --if <snapshot_id>` and `gtd done <id> --token <tok>`."
+                   4. Renew with `--token <tok>`, finish with `gtd record --if <snapshot_id>` and `gtd close <id> --token <tok>`."
             );
         }
         AccessMode::AdminNonTty => {
@@ -285,20 +285,20 @@ fn print_help(mode: AccessMode) {
                    prune [--dry-run]                            Remove missing repos, orphaned worktrees, and unused attachments\n\
                    check [repo|.] [-A] [--all]                  Check repo changes & active tasks\n\
                    record [repo] [--if <snapshot>]              Mark repo state observed\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
+                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
                                                                 Dispatch a task (title <= 256 chars; use --reply for auto-reply)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
                                                                 Transparently forward/re-route an open task (without opening body/attachments)\n\
-                   tasks [repo|.] [-A] [--all|--open] [--limit <n>] [--offset <n>]\n\
-                                                                List tasks across repos (titles & metadata only)\n\n\
+                   tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]\n\
+                                                                List tasks across repos (titles, status, thread & metadata only)\n\n\
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output\n\
                    -A, --all-projects    Operate across all repos (`check`, `tasks` titles only)\n\
-                   --all                 Include quiet fresh repos (check) or done tasks (tasks)\n\n\
+                   --all                 Include quiet fresh repos (check) or closed tasks (tasks)\n\n\
                  COORDINATOR WORKFLOW:\n\
-                   1. Inspect the global board with `gtd repos --json`, `gtd check -A --json`, and `gtd tasks -A --json` (titles only).\n\
+                   1. Inspect the global board with `gtd repos --json`, `gtd check -A --json`, and `gtd tasks -A --json` (titles & thread only).\n\
                    2. Forward incoming or misrouted tasks with `gtd forward <id> <repo>... [--reply]` without opening their contents.\n\
-                   3. Dispatch new work via `gtd add -p <repo> <title> --reply` and let workers reply back to your queue or original requester."
+                   3. Trace cross-repo chains with `gtd tasks -A --all --thread <id>` and dispatch new work via `gtd add -p <repo> <title> --reply`."
             );
         }
         AccessMode::Full => {
@@ -313,27 +313,27 @@ fn print_help(mode: AccessMode) {
                    prune [--dry-run]                            Remove missing repos and orphaned worktree snapshots\n\
                    check [repo|.] [-A] [--all]                  Check repo changes & active tasks (CWD repo; requires <repo> or -A outside git)\n\
                    record [repo] [--if <snapshot>]              Mark current repo state observed (defaults to CWD repo)\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
+                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>] [--force]\n\
                                                                 Forward/re-route a task envelope (body + attachments) to target repo(s)\n\
                    show <id> [--export [dir]]                   Show task details (and optionally export attachments to a dir)\n\
-                   tasks [repo|.] [-A] [--all|--open] [--limit <n>] [--offset <n>]\n\
+                   tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]\n\
                                                                 List tasks (CWD repo; requires <repo> or -A outside git)\n\
                    claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]\n\
                                                                 Claim (default TTL 30m, min 1m; issues lease token), renew, or release\n\
-                   done <id> [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...\n\
-                                                                Mark a task done (requires --token if actively claimed)\n\n\
+                   close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...\n\
+                                                                Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output (preferred for AI agents)\n\
                    -A, --all-projects    Operate across all registered repos even inside a repo\n\
-                   --all                 Include quiet fresh repos (check) or done tasks (tasks)\n\
+                   --all                 Include quiet fresh repos (check) or closed tasks (tasks)\n\
                    --root <dir>          Override workspace directory\n\n\
                  AGENT WORKFLOW:\n\
                    1. Inside a repo, run `gtd check --json` and `gtd tasks --json` for the current repo.\n\
                    2. Skip re-reading code when `needs_code_read` is false (local Git state unchanged).\n\
                    3. Claim work with `gtd claim <id> --ttl 30m --json` (save the returned `claim_token`).\n\
-                   4. Renew with `gtd claim <id> --token <tok> --ttl 30m`, and finish with `gtd record --if <snapshot_id>` and `gtd done <id> --token <tok>`.\n\
+                   4. Renew with `gtd claim <id> --token <tok> --ttl 30m`, and finish with `gtd record --if <snapshot_id>` and `gtd close <id> --token <tok>`.\n\
                    Target repos are strictly read-only during inspection (`--no-optional-locks`)."
             );
         }
@@ -858,12 +858,13 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
-fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), String> {
+fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String], mode: AccessMode) -> Result<(), String> {
     let mut explicit_project: Option<String> = None;
     let mut body: Option<String> = None;
     let mut body_stdin = false;
     let mut auto_reply = false;
     let mut reply_to_explicit: Vec<String> = Vec::new();
+    let mut thread: Option<String> = None;
     let mut attach_paths: Vec<PathBuf> = Vec::new();
     let mut title_parts: Vec<String> = Vec::new();
     let mut idx = 0;
@@ -904,6 +905,19 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
                     .ok_or_else(|| "missing value for --reply-to".to_string())?;
                 validate_project_name(val)?;
                 reply_to_explicit.push(val.clone());
+            }
+            "--thread" => {
+                if mode == AccessMode::Worker {
+                    return Err(
+                        "'--thread' is disabled in worker mode (policy.restrict_non_tty)"
+                            .to_string(),
+                    );
+                }
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --thread".to_string())?;
+                thread = Some(val.clone());
             }
             other => title_parts.push(other.to_string()),
         }
@@ -969,14 +983,16 @@ fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String]) -> Result<(), Strin
         AddTaskParams {
             project,
             title,
+            thread,
             git_head,
             reply_to,
             body,
             attachments,
         },
     )?;
+    let show_thread = mode != AccessMode::Worker;
     if opts.json {
-        println!("{}", item.to_json().to_pretty_string());
+        println!("{}", item.to_json(show_thread).to_pretty_string());
     } else {
         let att_note = if item.attachments.is_empty() {
             String::new()
@@ -1090,6 +1106,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         },
     )?;
 
+    let show_thread = mode != AccessMode::Worker;
     if opts.json {
         println!(
             "{}",
@@ -1098,7 +1115,13 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
                 ("source_project", JsonValue::Str(outcome.source_project)),
                 (
                     "tasks",
-                    JsonValue::Array(outcome.tasks.iter().map(|t| t.to_summary_json()).collect()),
+                    JsonValue::Array(
+                        outcome
+                            .tasks
+                            .iter()
+                            .map(|t| t.to_summary_json(show_thread))
+                            .collect(),
+                    ),
                 ),
             ])
             .to_pretty_string()
@@ -1181,60 +1204,60 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
         Vec::new()
     };
 
+    let show_thread = mode != AccessMode::Worker;
     if opts.json {
         if do_export {
             let expired = item.is_claim_expired();
-            println!(
-                "{}",
-                JsonValue::obj(vec![
-                    ("id", JsonValue::Str(item.id.clone())),
-                    ("status", JsonValue::Str(item.status.as_str().to_string())),
-                    ("date", JsonValue::Str(item.date.clone())),
-                    ("project", JsonValue::Str(item.project.clone())),
-                    ("owner", JsonValue::opt_str(item.owner.as_deref())),
-                    (
-                        "claim_expires_at",
-                        JsonValue::opt_str(item.claim_expires_at.as_deref()),
+            let mut fields = vec![("id", JsonValue::Str(item.id.clone()))];
+            if show_thread {
+                fields.push((
+                    "thread",
+                    JsonValue::Str(item.effective_thread().to_string()),
+                ));
+            }
+            fields.extend([
+                ("status", JsonValue::Str(item.status.as_str().to_string())),
+                ("date", JsonValue::Str(item.date.clone())),
+                ("project", JsonValue::Str(item.project.clone())),
+                ("owner", JsonValue::opt_str(item.owner.as_deref())),
+                (
+                    "claim_expires_at",
+                    JsonValue::opt_str(item.claim_expires_at.as_deref()),
+                ),
+                ("claim_expired", JsonValue::Bool(expired)),
+                ("title", JsonValue::Str(item.title.clone())),
+                ("body", JsonValue::opt_str(item.body.as_deref())),
+                ("result", JsonValue::opt_str(item.result.as_deref())),
+                (
+                    "attachments",
+                    JsonValue::Array(item.attachments.iter().map(|a| a.to_json()).collect()),
+                ),
+                (
+                    "result_attachments",
+                    JsonValue::Array(
+                        item.result_attachments
+                            .iter()
+                            .map(|a| a.to_json())
+                            .collect(),
                     ),
-                    ("claim_expired", JsonValue::Bool(expired)),
-                    ("title", JsonValue::Str(item.title.clone())),
-                    ("body", JsonValue::opt_str(item.body.as_deref())),
-                    ("result", JsonValue::opt_str(item.result.as_deref())),
-                    (
-                        "attachments",
-                        JsonValue::Array(item.attachments.iter().map(|a| a.to_json()).collect()),
+                ),
+                (
+                    "exported_files",
+                    JsonValue::Array(
+                        exported
+                            .iter()
+                            .map(|p| JsonValue::Str(p.to_string_lossy().to_string()))
+                            .collect(),
                     ),
-                    (
-                        "result_attachments",
-                        JsonValue::Array(
-                            item.result_attachments
-                                .iter()
-                                .map(|a| a.to_json())
-                                .collect(),
-                        ),
-                    ),
-                    (
-                        "exported_files",
-                        JsonValue::Array(
-                            exported
-                                .iter()
-                                .map(|p| JsonValue::Str(p.to_string_lossy().to_string()))
-                                .collect(),
-                        ),
-                    ),
-                ])
-                .to_pretty_string()
-            );
+                ),
+            ]);
+            println!("{}", JsonValue::obj(fields).to_pretty_string());
         } else {
-            println!("{}", item.to_json().to_pretty_string());
+            println!("{}", item.to_json(show_thread).to_pretty_string());
         }
         return Ok(());
     }
-    let mark = match item.status {
-        TaskStatus::Open => "[ ]",
-        TaskStatus::Claimed => "[~]",
-        TaskStatus::Done => "[x]",
-    };
+    let mark = item.status.checkbox();
     println!(
         "{mark} `{}` `[{}]` `@{}` ({})",
         item.id,
@@ -1242,6 +1265,9 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
         item.project,
         item.status.as_str()
     );
+    if show_thread && item.effective_thread() != item.id {
+        println!("Thread: `{}`", item.effective_thread());
+    }
     println!("Title: {}", item.title);
     if let Some(owner) = &item.owner {
         let ttl_note = if let Some(exp) = &item.claim_expires_at {
@@ -1302,19 +1328,23 @@ fn enforce_restricted_repo_target(
     }
     let cwd_repo = try_resolve_project_from_cwd(root)?.ok_or_else(|| {
         format!(
-            "targeting another repo via '{cmd_name} {req}' is disabled in non-interactive mode (policy.restrict_non_tty)"
+            "cannot access repo '{req}' via '{cmd_name}' outside its workspace; delegate via 'gtd add -p {req} ...' or transfer via 'gtd forward <id> {req}'"
         )
     })?;
     if cwd_repo.name != req {
         return Err(format!(
-            "targeting another repo ('{req}') via '{cmd_name}' is disabled in non-interactive mode (policy.restrict_non_tty)"
+            "cannot access repo '{req}' via '{cmd_name}' from '@{}'; delegate via 'gtd add -p {req} ...' or transfer via 'gtd forward <id> {req}'",
+            cwd_repo.name
         ));
     }
     Ok(())
 }
 
-fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(), String> {
+fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    let restricted = mode == AccessMode::Worker;
+    let show_thread = mode != AccessMode::Worker;
     let mut filter_proj: Option<String> = None;
+    let mut filter_thread: Option<String> = None;
     let mut open_only = false;
     let mut limit: Option<usize> = None;
     let mut offset: usize = 0;
@@ -1322,6 +1352,19 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
     while idx < args.len() {
         match args[idx].as_str() {
             "--open" => open_only = true,
+            "--thread" => {
+                if restricted {
+                    return Err(
+                        "'--thread' is disabled in worker mode (policy.restrict_non_tty)"
+                            .to_string(),
+                    );
+                }
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --thread".to_string())?;
+                filter_thread = Some(val.clone());
+            }
             "--limit" => {
                 idx += 1;
                 let val = args
@@ -1372,10 +1415,15 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
                     return false;
                 }
             }
+            if let Some(th) = &filter_thread {
+                if !it.effective_thread().eq_ignore_ascii_case(th) {
+                    return false;
+                }
+            }
             if open_only {
                 it.is_available_to_claim()
             } else {
-                opts.all || it.status != TaskStatus::Done
+                opts.all || !it.status.is_closed()
             }
         })
         .collect();
@@ -1388,7 +1436,11 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
         .collect();
 
     if opts.json {
-        let arr = JsonValue::Array(page.iter().map(|i| i.to_summary_json()).collect());
+        let arr = JsonValue::Array(
+            page.iter()
+                .map(|i| i.to_summary_json(show_thread))
+                .collect(),
+        );
         println!("{}", arr.to_pretty_string());
     } else if page.is_empty() {
         if total > 0 {
@@ -1400,11 +1452,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
         }
     } else {
         for it in &page {
-            let mark = match it.status {
-                TaskStatus::Open => "[ ]",
-                TaskStatus::Claimed => "[~]",
-                TaskStatus::Done => "[x]",
-            };
+            let mark = it.status.checkbox();
             let owner = if it.status == TaskStatus::Claimed {
                 let who = it.owner.as_deref().unwrap_or("agent");
                 if it.is_claim_expired() {
@@ -1423,6 +1471,9 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], restricted: bool) -> Result<(),
                 String::new()
             };
             let mut extras = Vec::new();
+            if show_thread && it.effective_thread() != it.id {
+                extras.push(format!("thread:{}", it.effective_thread()));
+            }
             if it.body.is_some() {
                 extras.push("+body".to_string());
             }
@@ -1525,10 +1576,11 @@ fn cmd_claim(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
 
     let scope = resolve_task_scope(opts, mode, "claim")?;
 
+    let show_thread = mode != AccessMode::Worker;
     if release {
         let released = release_task(&opts.root, id, token.as_deref(), force, scope.as_deref())?;
         if opts.json {
-            println!("{}", released.to_json().to_pretty_string());
+            println!("{}", released.to_json(show_thread).to_pretty_string());
         } else {
             println!(
                 "Released task `{}` (`@{}`) back to open: {}",
@@ -1605,7 +1657,7 @@ fn cmd_claim(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     Ok(())
 }
 
-fn cmd_done(
+fn cmd_close(
     opts: &GlobalOpts,
     cfg: &Config,
     args: &[String],
@@ -1613,11 +1665,13 @@ fn cmd_done(
 ) -> Result<(), String> {
     if mode == AccessMode::AdminNonTty {
         return Err(
-            "'done' is disabled in coordinator mode (admin forwards tasks via 'forward'; final replies are completed by a human)"
+            "'close' is disabled in coordinator mode (admin forwards tasks via 'forward'; final replies are closed by a human)"
                 .to_string(),
         );
     }
     let mut id: Option<String> = None;
+    let mut resolution = CloseResolution::Done;
+    let mut resolution_set = false;
     let mut result: Option<String> = None;
     let mut result_stdin = false;
     let mut token: Option<String> = None;
@@ -1626,6 +1680,27 @@ fn cmd_done(
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--done" => {
+                if resolution_set {
+                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                }
+                resolution = CloseResolution::Done;
+                resolution_set = true;
+            }
+            "--reject" | "--rejected" => {
+                if resolution_set {
+                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                }
+                resolution = CloseResolution::Rejected;
+                resolution_set = true;
+            }
+            "--blocked" | "--block" => {
+                if resolution_set {
+                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                }
+                resolution = CloseResolution::Blocked;
+                resolution_set = true;
+            }
             "--result" => {
                 idx += 1;
                 let val = args
@@ -1665,7 +1740,7 @@ fn cmd_done(
         return Err("cannot combine --result with --stdin".to_string());
     }
     let id = id.ok_or_else(|| {
-        "usage: gtd done <id> [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]..."
+        "usage: gtd close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]..."
             .to_string()
     })?;
     if result_stdin {
@@ -1681,22 +1756,28 @@ fn cmd_done(
         )?);
     }
 
-    let scope = resolve_task_scope(opts, mode, "done")?;
-    let outcome = complete_task(
+    let scope = resolve_task_scope(opts, mode, "close")?;
+    let outcome = close_task(
         &opts.root,
         &id,
+        resolution,
         result,
         result_attachments,
         token.as_deref(),
         force,
         scope.as_deref(),
     )?;
+    let show_thread = mode != AccessMode::Worker;
     if opts.json {
-        println!("{}", outcome.task.to_json().to_pretty_string());
+        println!("{}", outcome.task.to_json(show_thread).to_pretty_string());
     } else {
         println!(
-            "Completed task `{}` (`@{}`): {}",
-            outcome.task.id, outcome.task.project, outcome.task.title
+            "Closed task `{}` (`@{}`) as `{}` ({}): {}",
+            outcome.task.id,
+            outcome.task.project,
+            outcome.task.status.as_str(),
+            outcome.task.status.checkbox(),
+            outcome.task.title
         );
     }
     Ok(())
@@ -2506,12 +2587,12 @@ mod integration_tests {
         ])
         .unwrap();
         let tok3 = get_task(&gtd_root, &tid1, None).unwrap().claim_token.unwrap();
-        // Done requires current token when actively claimed
+        // Close requires current token when actively claimed
         assert!(run(vec![
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "done".into(),
+            "close".into(),
             tid1.clone(),
             "--result".into(),
             "feature shipped".into(),
@@ -2521,7 +2602,7 @@ mod integration_tests {
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "done".into(),
+            "close".into(),
             tid1.clone(),
             "--token".into(),
             tok3,
@@ -2597,9 +2678,17 @@ mod integration_tests {
             assert!(run(vec![
                 "--root".into(),
                 root_str.clone(),
-                "done".into(),
+                "close".into(),
                 tid1.clone(),
                 "--force".into(),
+            ])
+            .is_err());
+            assert!(run(vec![
+                "--root".into(),
+                root_str.clone(),
+                "tasks".into(),
+                "--thread".into(),
+                tid1.clone(),
             ])
             .is_err());
             assert!(run(vec![
@@ -2825,6 +2914,7 @@ mod integration_tests {
             AddTaskParams {
                 project: "hq".into(),
                 title: "route auth refresh to owner".into(),
+                thread: None,
                 git_head: None,
                 reply_to: vec!["svc_a".into()],
                 body: Some("confidential payload".into()),
@@ -2841,10 +2931,29 @@ mod integration_tests {
         };
         let cfg = Config::default();
 
-        // AdminNonTty cannot open, claim, or complete even its own repo's tasks
+        // AdminNonTty cannot open, claim, or close even its own repo's tasks
         assert!(cmd_show(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
         assert!(cmd_claim(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
-        assert!(cmd_done(&opts, &cfg, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+        assert!(cmd_close(&opts, &cfg, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+        // AdminNonTty can filter global board by --thread, while Worker cannot
+        let admin_all_opts = GlobalOpts {
+            root: gtd_root.clone(),
+            json: true,
+            all: true,
+            all_projects: true,
+        };
+        cmd_tasks(
+            &admin_all_opts,
+            &["--thread".into(), t.id.clone()],
+            AccessMode::AdminNonTty,
+        )
+        .unwrap();
+        assert!(cmd_tasks(
+            &opts,
+            &["--thread".into(), t.id.clone()],
+            AccessMode::Worker,
+        )
+        .is_err());
 
         // AdminNonTty can transparently forward without opening body, preserving reply_to=[svc_a]
         cmd_forward(

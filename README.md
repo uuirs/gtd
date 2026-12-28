@@ -77,7 +77,7 @@ gtd prune --dry-run
 # Parallel agent sessions claim (returns lease token), renew (rotates token), & complete
 gtd claim 01 --ttl 30m
 gtd claim 01 --token <tok> --ttl 30m
-gtd done 01 --token <new_tok> --result "Shipped and verified"
+gtd close <id> --token <new_tok> --result "Shipped and verified"
 ```
 
 ## Commands
@@ -89,12 +89,12 @@ Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (opera
 - `gtd prune [--dry-run]` — remove missing repos and orphaned worktree snapshots
 - `gtd check [repo|.] [-A] [--all]` — check repo changes & active tasks (defaults to CWD repo when inside one)
 - `gtd record [repo] [--if <snapshot>]` — mark current repo state observed
-- `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]...` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)
-- `gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>] [--force]` — forward or fan-out a task envelope (`body` + attachments, preserving `reply_to`) to target repo(s) without opening contents
+- `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)
+- `gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>] [--force]` — forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) to target repo(s) without opening contents
 - `gtd show <id> [--export [dir]]` — show full task details (`body`, `result`, attachments) and optionally export attachments to a directory
-- `gtd tasks [repo|.] [-A] [--all|--open] [--limit <n>] [--offset <n>]` — list tasks (defaults to CWD repo; supports `--open` and pagination)
-- `gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]` — claim (default TTL `30m`, min `1m`; issues lease token), renew with `--token` (rotates token), take over, or release
-- `gtd done <id> [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...` — mark a task done (requires `--token` if actively claimed; optional result & attachments)
+- `gtd tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]` — list tasks (defaults to CWD repo; supports `--open`, `--thread` for admin/human, and pagination)
+- `gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]` — claim (`[@]`, default TTL `30m`, min `1m`; issues lease token), renew with `--token` (rotates token), take over, or release
+- `gtd close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...` — close a task as `done` (`[x]`, default), `rejected` (`[~]`), or `blocked` (`[?]`) (requires `--token` if actively claimed; optional result & attachments)
 
 ## Running Tests
 

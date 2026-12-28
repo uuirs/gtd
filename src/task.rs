@@ -36,6 +36,8 @@ pub enum TaskStatus {
     Open,
     Claimed,
     Done,
+    Rejected,
+    Blocked,
 }
 
 impl TaskStatus {
@@ -44,14 +46,60 @@ impl TaskStatus {
             TaskStatus::Open => "open",
             TaskStatus::Claimed => "claimed",
             TaskStatus::Done => "done",
+            TaskStatus::Rejected => "rejected",
+            TaskStatus::Blocked => "blocked",
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        matches!(
+            self,
+            TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked
+        )
+    }
+
+    pub fn checkbox(&self) -> &'static str {
+        match self {
+            TaskStatus::Open => "[ ]",
+            TaskStatus::Claimed => "[@]",
+            TaskStatus::Done => "[x]",
+            TaskStatus::Rejected => "[~]",
+            TaskStatus::Blocked => "[?]",
         }
     }
 
     fn marker(&self) -> &'static str {
         match self {
             TaskStatus::Open => "- [ ] ",
-            TaskStatus::Claimed => "- [~] ",
+            TaskStatus::Claimed => "- [@] ",
             TaskStatus::Done => "- [x] ",
+            TaskStatus::Rejected => "- [~] ",
+            TaskStatus::Blocked => "- [?] ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseResolution {
+    Done,
+    Rejected,
+    Blocked,
+}
+
+impl CloseResolution {
+    pub fn to_status(self) -> TaskStatus {
+        match self {
+            CloseResolution::Done => TaskStatus::Done,
+            CloseResolution::Rejected => TaskStatus::Rejected,
+            CloseResolution::Blocked => TaskStatus::Blocked,
+        }
+    }
+
+    fn reply_prefix(self) -> &'static str {
+        match self {
+            CloseResolution::Done => "reply",
+            CloseResolution::Rejected => "rejected",
+            CloseResolution::Blocked => "blocked",
         }
     }
 }
@@ -75,6 +123,7 @@ impl AttachmentRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskItem {
     pub id: String,
+    pub thread: Option<String>,
     pub status: TaskStatus,
     pub date: String,
     pub project: String,
@@ -94,6 +143,7 @@ pub struct TaskItem {
 pub struct AddTaskParams {
     pub project: String,
     pub title: String,
+    pub thread: Option<String>,
     pub git_head: Option<String>,
     pub reply_to: Vec<String>,
     pub body: Option<String>,
@@ -127,13 +177,19 @@ pub struct ClaimTaskOutcome {
 }
 
 #[derive(Debug, Clone)]
-pub struct CompleteTaskOutcome {
+pub struct CloseTaskOutcome {
     pub task: TaskItem,
     #[allow(dead_code)]
     pub reply_tasks: Vec<TaskItem>,
 }
 
 impl TaskItem {
+    pub fn effective_thread(&self) -> &str {
+        self.thread
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.id)
+    }
     pub fn is_claim_expired_at(&self, now_secs: i64) -> bool {
         if self.status != TaskStatus::Claimed {
             return false;
@@ -153,11 +209,17 @@ impl TaskItem {
         self.status == TaskStatus::Open || self.is_claim_expired()
     }
 
-    /// Compact summary for `gtd tasks --json`: omits `body` and `result` contents.
-    pub fn to_summary_json(&self) -> JsonValue {
+    /// Compact summary for `gtd tasks --json` / `gtd forward --json`: omits `body` and `result`.
+    pub fn to_summary_json(&self, include_thread: bool) -> JsonValue {
         let expired = self.is_claim_expired();
-        JsonValue::obj(vec![
-            ("id", JsonValue::Str(self.id.clone())),
+        let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
+        if include_thread {
+            fields.push((
+                "thread",
+                JsonValue::Str(self.effective_thread().to_string()),
+            ));
+        }
+        fields.extend([
             ("status", JsonValue::Str(self.status.as_str().to_string())),
             ("date", JsonValue::Str(self.date.clone())),
             ("project", JsonValue::Str(self.project.clone())),
@@ -178,13 +240,20 @@ impl TaskItem {
                 "result_attachment_count",
                 JsonValue::Uint(self.result_attachments.len() as u64),
             ),
-        ])
+        ]);
+        JsonValue::obj(fields)
     }
 
-    pub fn to_json(&self) -> JsonValue {
+    pub fn to_json(&self, include_thread: bool) -> JsonValue {
         let expired = self.is_claim_expired();
-        JsonValue::obj(vec![
-            ("id", JsonValue::Str(self.id.clone())),
+        let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
+        if include_thread {
+            fields.push((
+                "thread",
+                JsonValue::Str(self.effective_thread().to_string()),
+            ));
+        }
+        fields.extend([
             ("status", JsonValue::Str(self.status.as_str().to_string())),
             ("date", JsonValue::Str(self.date.clone())),
             ("project", JsonValue::Str(self.project.clone())),
@@ -210,7 +279,8 @@ impl TaskItem {
                         .collect(),
                 ),
             ),
-        ])
+        ]);
+        JsonValue::obj(fields)
     }
 
     fn format_entry(&self) -> String {
@@ -228,6 +298,13 @@ impl TaskItem {
             claim_tag,
             self.title
         );
+        if let Some(th) = self
+            .thread
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != self.id)
+        {
+            out.push_str(&format!("  thread: `{th}`\n"));
+        }
         if self.status == TaskStatus::Claimed {
             if let Some(exp) = self.claim_expires_at.as_deref().filter(|s| !s.is_empty()) {
                 out.push_str(&format!("  claim_expires_at: `{exp}`\n"));
@@ -639,6 +716,14 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
             reply_to.push(t.to_string());
         }
     }
+    let thread = params.thread.and_then(|th| {
+        let t = th.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    });
     let git_head = params.git_head.and_then(|h| {
         let t = h.trim();
         if t.is_empty() {
@@ -655,6 +740,7 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
     let date: String = now_rfc3339_utc().chars().take(10).collect();
     let item = TaskItem {
         id,
+        thread,
         status: TaskStatus::Open,
         date,
         project: params.project,
@@ -709,8 +795,8 @@ pub fn claim_task(
     let new_token = generate_claim_token(&item.id);
 
     match item.status {
-        TaskStatus::Done => {
-            return Err(format!("task '{}' is already done", item.id));
+        s @ (TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked) => {
+            return Err(format!("task '{}' is already {}", item.id, s.as_str()));
         }
         TaskStatus::Open => {
             if token.is_some() {
@@ -796,8 +882,8 @@ pub fn release_task(
     }
 
     match item.status {
-        TaskStatus::Done => {
-            return Err(format!("task '{}' is already done", item.id));
+        s @ (TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked) => {
+            return Err(format!("task '{}' is already {}", item.id, s.as_str()));
         }
         TaskStatus::Open => {
             return Err(format!("task '{}' is not claimed", item.id));
@@ -820,18 +906,20 @@ pub fn release_task(
     Ok(updated)
 }
 
-/// Complete a task: transitions `open|claimed -> done`, optionally records a result summary,
-/// and if `reply_to` is set to another project, atomically appends an open reply task for it.
-/// Requires matching `token` if the task is actively claimed and has a token, unless `force`.
-pub fn complete_task(
+/// Close a task with a resolution (`done`, `rejected`, or `blocked`), optionally recording a
+/// result summary and attachments, and if `reply_to` is set, atomically appending an open reply
+/// task for each subscriber (inheriting `thread_id`).
+/// Requires matching `token` if the task is actively claimed, unless `force`.
+pub fn close_task(
     root: &Path,
     id: &str,
+    resolution: CloseResolution,
     result: Option<String>,
     result_attachments: Vec<AttachmentRef>,
     token: Option<&str>,
     force: bool,
     scope_project: Option<&str>,
-) -> Result<CompleteTaskOutcome, String> {
+) -> Result<CloseTaskOutcome, String> {
     let now = now_unix_secs();
     let cleaned_result = normalize_optional_text(result);
     let _lock = TaskLock::acquire(root)?;
@@ -852,13 +940,13 @@ pub fn complete_task(
         && token != items[pos].claim_token.as_deref()
     {
         return Err(format!(
-            "task '{}' is claimed; pass --token <token> to complete (or --force)",
+            "task '{}' is claimed; pass --token <token> to close (or --force)",
             items[pos].id
         ));
     }
 
-    let was_done = items[pos].status == TaskStatus::Done;
-    items[pos].status = TaskStatus::Done;
+    let was_closed = items[pos].status.is_closed();
+    items[pos].status = resolution.to_status();
     items[pos].owner = None;
     items[pos].claim_expires_at = None;
     items[pos].claim_token = None;
@@ -871,13 +959,19 @@ pub fn complete_task(
     let updated = items[pos].clone();
 
     let mut reply_tasks = Vec::new();
-    if !was_done {
+    if !was_closed {
         let date: String = now_rfc3339_utc().chars().take(10).collect();
-        let reply_title = format!("[reply @{}#{}] {}", updated.project, updated.id, updated.title);
-        let reply_body = updated
-            .result
-            .clone()
-            .or_else(|| Some(format!("Task #{} (@{}) marked done.", updated.id, updated.project)));
+        let prefix = resolution.reply_prefix();
+        let reply_title = format!("[{prefix} @{}#{}] {}", updated.project, updated.id, updated.title);
+        let reply_body = updated.result.clone().or_else(|| {
+            Some(format!(
+                "Task #{} (@{}) closed as {}.",
+                updated.id,
+                updated.project,
+                updated.status.as_str()
+            ))
+        });
+        let thread_id = updated.effective_thread().to_string();
         for target_proj in &updated.reply_to {
             if target_proj.is_empty() || target_proj == &updated.project {
                 continue;
@@ -885,6 +979,7 @@ pub fn complete_task(
             let reply_id = generate_task_id(&items, target_proj, &reply_title);
             let reply = TaskItem {
                 id: reply_id,
+                thread: Some(thread_id.clone()),
                 status: TaskStatus::Open,
                 date: date.clone(),
                 project: target_proj.clone(),
@@ -905,7 +1000,7 @@ pub fn complete_task(
     }
 
     save_tasks_unlocked(root, &items)?;
-    Ok(CompleteTaskOutcome {
+    Ok(CloseTaskOutcome {
         task: updated,
         reply_tasks,
     })
@@ -955,8 +1050,12 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
-    if items[pos].status == TaskStatus::Done {
-        return Err(format!("cannot forward completed task '{}'", items[pos].id));
+    if items[pos].status.is_closed() {
+        return Err(format!(
+            "cannot forward closed task '{}' ({})",
+            items[pos].id,
+            items[pos].status.as_str()
+        ));
     }
     if items[pos].status == TaskStatus::Claimed
         && !params.force
@@ -1010,6 +1109,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     }
 
     let src = items.remove(pos);
+    let inherited_thread = src.effective_thread().to_string();
     let effective_title = cleaned_title.unwrap_or(src.title);
     let mut created = Vec::with_capacity(targets.len());
     for target in targets {
@@ -1021,6 +1121,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             .collect();
         let cloned = TaskItem {
             id: new_id,
+            thread: Some(inherited_thread.clone()),
             status: TaskStatus::Open,
             date: src.date.clone(),
             project: target,
@@ -1056,7 +1157,7 @@ pub fn counts_by_project(items: &[TaskItem]) -> BTreeMap<String, TaskCounts> {
             TaskStatus::Open => entry.open += 1,
             TaskStatus::Claimed if item.is_claim_expired_at(now) => entry.open += 1,
             TaskStatus::Claimed => entry.claimed += 1,
-            TaskStatus::Done => {}
+            TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked => {}
         }
     }
     map
@@ -1100,7 +1201,16 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
                 }
             }
             if let Some(indented) = line.strip_prefix("  ") {
-                if let Some(val) = indented.strip_prefix("claim_expires_at:") {
+                if let Some(val) = indented.strip_prefix("thread:") {
+                    let v = val.trim();
+                    let parsed = parse_backtick_token(v)
+                        .map(|(tok, _)| tok.to_string())
+                        .unwrap_or_else(|| v.to_string());
+                    if !parsed.is_empty() {
+                        current.thread = Some(parsed);
+                    }
+                    continue;
+                } else if let Some(val) = indented.strip_prefix("claim_expires_at:") {
                     let v = val.trim();
                     let parsed = parse_backtick_token(v)
                         .map(|(tok, _)| tok.to_string())
@@ -1164,12 +1274,16 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
         let trimmed = line.trim();
         let (status, rest) = if let Some(r) = trimmed.strip_prefix("- [ ] ") {
             (TaskStatus::Open, r.trim())
-        } else if let Some(r) = trimmed.strip_prefix("- [~] ") {
+        } else if let Some(r) = trimmed.strip_prefix("- [@] ") {
             (TaskStatus::Claimed, r.trim())
         } else if let Some(r) = trimmed.strip_prefix("- [x] ") {
             (TaskStatus::Done, r.trim())
         } else if let Some(r) = trimmed.strip_prefix("- [X] ") {
             (TaskStatus::Done, r.trim())
+        } else if let Some(r) = trimmed.strip_prefix("- [~] ") {
+            (TaskStatus::Rejected, r.trim())
+        } else if let Some(r) = trimmed.strip_prefix("- [?] ") {
+            (TaskStatus::Blocked, r.trim())
         } else {
             continue;
         };
@@ -1212,6 +1326,7 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
 
         items.push(TaskItem {
             id,
+            thread: None,
             status,
             date,
             project,
@@ -1282,6 +1397,7 @@ mod tests {
             AddTaskParams {
                 project: "sam".into(),
                 title: "first task".into(),
+                thread: None,
                 git_head: Some("abc1234".into()),
                 reply_to: vec!["host".into()],
                 body: Some("line 1\n\nline 2".into()),
@@ -1294,6 +1410,7 @@ mod tests {
             AddTaskParams {
                 project: "global".into(),
                 title: "global task".into(),
+                thread: None,
                 git_head: None,
                 reply_to: Vec::new(),
                 body: None,
@@ -1306,6 +1423,7 @@ mod tests {
             AddTaskParams {
                 project: "sam".into(),
                 title: "second task".into(),
+                thread: None,
                 git_head: None,
                 reply_to: Vec::new(),
                 body: None,
@@ -1326,6 +1444,7 @@ mod tests {
             AddTaskParams {
                 project: "sam".into(),
                 title: "self reply".into(),
+                thread: None,
                 git_head: None,
                 reply_to: vec!["sam".into()],
                 body: None,
@@ -1340,6 +1459,7 @@ mod tests {
             AddTaskParams {
                 project: "sam".into(),
                 title: "测".repeat(MAX_TITLE_CHARS + 1),
+                thread: None,
                 git_head: None,
                 reply_to: Vec::new(),
                 body: None,
@@ -1440,10 +1560,11 @@ mod tests {
         assert_eq!(stored_att.name, "preview.png");
 
         let c1_final = claim_task(&dir, &t1.id, "codex", false, Some(600), None, Some("sam")).unwrap();
-        assert!(complete_task(&dir, &t1.id, Some("x".into()), Vec::new(), None, false, Some("sam")).is_err());
-        let outcome = complete_task(
+        assert!(close_task(&dir, &t1.id, CloseResolution::Done, Some("x".into()), Vec::new(), None, false, Some("sam")).is_err());
+        let outcome = close_task(
             &dir,
             &t1.id,
+            CloseResolution::Done,
             Some("exported staticIcon(id:)".into()),
             vec![stored_att],
             Some(&c1_final.claim_token),
@@ -1462,6 +1583,7 @@ mod tests {
         assert_eq!(outcome.reply_tasks.len(), 1);
         let reply = &outcome.reply_tasks[0];
         assert_eq!(reply.id.len(), 6);
+        assert_eq!(reply.effective_thread(), t1.id);
         assert_eq!(reply.project, "host");
         assert_eq!(reply.status, TaskStatus::Open);
         assert!(reply.title.contains(&format!("@sam#{}", t1.id)));
@@ -1477,8 +1599,8 @@ mod tests {
 
         assert!(claim_task(&dir, &t1.id, "codex", true, None, None, Some("sam")).is_err());
 
-        // Completing an already-done task does not duplicate the auto-reply
-        let repeat = complete_task(&dir, &t1.id, None, Vec::new(), None, false, Some("sam")).unwrap();
+        // Closing an already-closed task does not duplicate the auto-reply
+        let repeat = close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), None, false, Some("sam")).unwrap();
         assert!(repeat.reply_tasks.is_empty());
 
         // Counts only include open & claimed
@@ -1524,6 +1646,7 @@ mod tests {
             AddTaskParams {
                 project: "b".into(),
                 title: "fix login timeout".into(),
+                thread: None,
                 git_head: Some("111aaaa".into()),
                 reply_to: vec!["a".into()],
                 body: Some("secret payload from A".into()),
@@ -1588,26 +1711,31 @@ mod tests {
         assert_eq!(fwd2.tasks[0].project, "d");
         assert_eq!(fwd2.tasks[0].reply_to, vec!["a".to_string(), "hq".to_string()]);
 
-        // D completes -> notifies BOTH a and hq
-        let done = complete_task(
+        // D closes as blocked -> notifies BOTH a and hq with [blocked @d#...] and inherits thread_id
+        let closed = close_task(
             &dir,
             &t.id,
-            Some("fixed in d".into()),
+            CloseResolution::Blocked,
+            Some("missing webhook secret spec".into()),
             vec![att.clone()],
             None,
             false,
             Some("d"),
         )
         .unwrap();
-        assert_eq!(done.reply_tasks.len(), 2);
-        let reply_projects: Vec<&str> = done.reply_tasks.iter().map(|r| r.project.as_str()).collect();
+        assert_eq!(closed.task.status, TaskStatus::Blocked);
+        assert_eq!(closed.reply_tasks.len(), 2);
+        let reply_projects: Vec<&str> = closed.reply_tasks.iter().map(|r| r.project.as_str()).collect();
         assert_eq!(reply_projects, vec!["a", "hq"]);
-        assert_eq!(done.reply_tasks[0].body.as_deref(), Some("fixed in d"));
-        assert_eq!(done.reply_tasks[1].body.as_deref(), Some("fixed in d"));
-        assert_eq!(done.reply_tasks[0].attachments.len(), 1);
-        assert_eq!(done.reply_tasks[1].attachments.len(), 1);
+        assert!(closed.reply_tasks[0].title.starts_with(&format!("[blocked @d#{}]", t.id)));
+        assert_eq!(closed.reply_tasks[0].effective_thread(), t.id);
+        assert_eq!(closed.reply_tasks[1].effective_thread(), t.id);
+        assert_eq!(closed.reply_tasks[0].body.as_deref(), Some("missing webhook secret spec"));
+        assert_eq!(closed.reply_tasks[1].body.as_deref(), Some("missing webhook secret spec"));
+        assert_eq!(closed.reply_tasks[0].attachments.len(), 1);
+        assert_eq!(closed.reply_tasks[1].attachments.len(), 1);
 
-        // Completed task cannot be forwarded
+        // Closed task cannot be forwarded or claimed
         assert!(forward_task(
             &dir,
             ForwardTaskParams {
@@ -1622,8 +1750,8 @@ mod tests {
         )
         .is_err());
 
-        // 3. Fan-out forward to multiple targets removes source and clones payload to each target
-        let hq_reply_id = done.reply_tasks[1].id.clone();
+        // 3. Fan-out forward to multiple targets removes source and clones payload + thread_id
+        let hq_reply_id = closed.reply_tasks[1].id.clone();
         let fanout = forward_task(
             &dir,
             ForwardTaskParams {
@@ -1641,14 +1769,39 @@ mod tests {
         assert_eq!(fanout.tasks[0].project, "web");
         assert_eq!(fanout.tasks[1].project, "ios");
         assert_ne!(fanout.tasks[0].id, fanout.tasks[1].id);
-        assert_eq!(fanout.tasks[0].body.as_deref(), Some("fixed in d"));
-        assert_eq!(fanout.tasks[1].body.as_deref(), Some("fixed in d"));
+        assert_eq!(fanout.tasks[0].effective_thread(), t.id);
+        assert_eq!(fanout.tasks[1].effective_thread(), t.id);
+        assert_eq!(fanout.tasks[0].body.as_deref(), Some("missing webhook secret spec"));
+        assert_eq!(fanout.tasks[1].body.as_deref(), Some("missing webhook secret spec"));
         assert_eq!(fanout.tasks[0].attachments.len(), 1);
         assert_eq!(fanout.tasks[1].attachments.len(), 1);
         assert_eq!(fanout.tasks[0].reply_to, vec!["hq".to_string()]);
         assert_eq!(fanout.tasks[1].reply_to, vec!["hq".to_string()]);
         // Original hq reply task was removed
         assert!(get_task(&dir, &hq_reply_id, None).is_err());
+
+        // 4. Reject resolution emits [rejected @web#...] with [~] marker and inherits thread_id
+        let rej = close_task(
+            &dir,
+            &fanout.tasks[0].id,
+            CloseResolution::Rejected,
+            Some("out of scope for web".into()),
+            Vec::new(),
+            None,
+            false,
+            Some("web"),
+        )
+        .unwrap();
+        assert_eq!(rej.task.status, TaskStatus::Rejected);
+        assert_eq!(rej.reply_tasks.len(), 1);
+        assert!(rej.reply_tasks[0].title.starts_with(&format!("[rejected @web#{}]", fanout.tasks[0].id)));
+        assert_eq!(rej.reply_tasks[0].effective_thread(), t.id);
+
+        // Verify thread visibility toggle in JSON
+        let with_thread = rej.reply_tasks[0].to_summary_json(true).to_pretty_string();
+        let without_thread = rej.reply_tasks[0].to_summary_json(false).to_pretty_string();
+        assert!(with_thread.contains("\"thread\""));
+        assert!(!without_thread.contains("\"thread\""));
 
         let _ = fs::remove_dir_all(&dir);
     }

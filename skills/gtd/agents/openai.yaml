@@ -1,0 +1,6 @@
+interface:
+  display_name: "GTD"
+  short_description: "Resume project work and record session handoffs"
+  default_prompt: "Use $gtd to restore context for this repository."
+policy:
+  allow_implicit_invocation: false

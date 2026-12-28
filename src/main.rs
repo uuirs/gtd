@@ -4,6 +4,7 @@ mod handoff;
 mod hash;
 mod json;
 mod registry;
+mod skill;
 mod task;
 mod time;
 use std::env;
@@ -238,6 +239,10 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
 
+    if positional[0] == "install-skill" {
+        return skill::install(&positional[1..], opts.json);
+    }
+
     if positional[0] == "init" {
         return cmd_init(&opts, &positional[1..]);
     }
@@ -292,6 +297,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
+                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
                    handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
                    handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
@@ -323,6 +329,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
+                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
                    handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
                    handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
@@ -351,6 +358,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
+                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
                    handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
                    handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\

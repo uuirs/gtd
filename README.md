@@ -88,6 +88,23 @@ Registration requires an existing Git working tree. On detection failure, GTD ex
 
 Initializing the GTD storage directory itself requires no Git installation. GTD never runs `git init`.
 
+## Codex skill
+
+Run `gtd install-skill codex` once as your user, from any directory. The binary includes [the skill](skills/gtd/SKILL.md) and its invocation policy. Installation writes to `~/.agents/skills/gtd`. Restart Codex if the skill does not appear. Keep `gtd` on PATH.
+
+Use these prompts in Codex inside a Git project.
+
+| Prompt | Behavior |
+| --- | --- |
+| `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
+| `$gtd next` | Recommend an available task without claiming it. |
+| `$gtd status` | Summarize progress including closed tasks and blockers. |
+| `$gtd handoff` | Compare the current session with recent entries and append new information using `gtd handoff --stdin`. Skip empty updates. |
+
+Only the last prompt writes a handoff. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
+
+After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
+
 ## Daily handoffs
 
 Use `gtd handoff` inside a project to leave decisions, evidence and next steps for a new session. No task, claim token or prior read is required. The current project and its linked worktrees share the same log.

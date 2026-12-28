@@ -16,6 +16,8 @@ include = [
     "AGENTS.md",
     "DESIGN.md",
     "src/**/*",
+    "skills/gtd/SKILL.md",
+    "skills/gtd/agents/openai.yaml",
 ]
 
 [[bin]]

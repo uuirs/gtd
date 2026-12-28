@@ -18,6 +18,10 @@ Any agent without external skills can operate it directly from `gtd --help`.
 3. **Repo-first CWD defaults (no silent fallback)**: Inside any target Git repository (including subdirectories, linked worktrees, and submodules), `gtd tasks`, `gtd add`, `gtd forward`, `gtd show`, `gtd claim`, `gtd close` are scoped to the logical repo and auto-register it. Outside a Git repository, they fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
 4. **Atomic multi-session task coordination**: Publish tasks via `gtd add` (non-enumerable 6-char hex IDs; supports `--body`/`--stdin` for multi-line details and `--reply`/`--reply-to` to request automatic reply task(s) on close). Transparently forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) via `gtd forward <id> <repo>... [--reply]`. Inspect full task details with `gtd show <id>`. Claim atomically with `gtd claim <id> [--ttl <dur>]` — defaults to a `30m` TTL (minimum `1m`) and issues a lease `claim_token` (never shown in `tasks`/`show`). Renew with `gtd claim <id> --token <tok> [--ttl <dur>]` (rotates to a new token); release with `gtd claim <id> --release --token <tok>`; close with `gtd close <id> [--reject|--blocked] --token <tok> [--result <text>|--stdin]` using `[x]it!`-aligned statuses (`[ ]` open, `[@]` claimed, `[x]` done, `[~]` rejected, `[?]` blocked). Expired TTL claims can be taken over automatically without `--force`; use `--force` to take over early.
 
+## Optional Codex skill
+
+Use `$gtd` for recent handoffs and outstanding tasks, `$gtd next` for a recommendation or `$gtd status` for progress. These prompts do not change tasks or append entries. An explicit `$gtd handoff` authorizes an incremental session entry unless a preview is requested. Skip empty updates.
+
 ## Session handoff
 
 From the current project, read `gtd handoff --limit 5` when earlier work matters. Use `--days N` for a wider window. Verify current code before relying on historical notes. With user authorization, append only new decisions, evidence, corrections and remaining work using `gtd handoff --stdin` or `gtd handoff "text"`. Omit credentials and raw transcripts. No task ID or claim token is required.
@@ -42,6 +46,7 @@ Global flags (accepted anywhere):
 
 | Command | Purpose |
 | :--- | :--- |
+| `gtd install-skill codex [--force]` | Install the bundled user skill in `~/.agents/skills/gtd`. Use `--force` to replace differing files. |
 | `gtd handoff [--days N] [--limit N]` | Read the latest day by default, or the last N entries across days with `--limit` |
 | `gtd handoff <text>` or `gtd handoff --stdin` | Append a local-time entry and commit only that file |
 | `gtd init [--name <alias>] [dir]` | Register an existing Git working tree. Use `--name` on name conflict. Report [Git errors](README.md#troubleshooting-gtd-init) by code. Check PATH for `git_unavailable`, permissions and ownership for `git_access_denied`, and Git status for `git_detection_failed`. Only suggest manual `git init` for `not_git_repository` if the user intends to create a repo. |

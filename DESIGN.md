@@ -76,6 +76,10 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 - **Read** — Select the latest nonempty day by default. `--days N` selects the latest N recorded dates. `--limit N` takes the last N entries within the selection, across all dates if used alone. Display oldest first.
 - **Concurrency** — A workspace Git directory file lock serializes GTD handoff operations, including across projects, with a ten-second wait limit. GTD refuses pending changes to the daily path and writes via atomic replacement. A path-limited Git commit keeps unrelated staged changes out. On ordinary commit failure GTD restores the previous file or removes the new one. If a hook or external process changes it, inspect the workspace before retrying. An interrupted process may leave pending edits that also require inspection.
 
+### Optional Codex integration
+
+`gtd install-skill codex` installs embedded instructions and explicit-invocation metadata in the user skill directory independently of project resolution. Codex interprets `$gtd`, `next`, `status` and `handoff`. It selects session deltas and recommends work. Rust owns repository scope, task state, deduplication and commits. The integration has no background capture or session hooks.
+
 ## 7. Proposal: Opt-in knowledge handoff between sessions
 
 A user can start a fresh session and ask about past work without reopening the old conversation. The daily log supports manual capture and chronological retrieval. Automated lifecycle hooks and topic-based recall remain proposals.

@@ -217,8 +217,9 @@ fn read(dir: &Path, days: Option<usize>, limit: Option<usize>) -> Result<Vec<Str
 
 pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     if opts.all || opts.all_projects {
-        return Err("invalid scope: handoff only supports the current repo".into());
+        return Err("invalid scope: handoff requires a single repo".into());
     }
+    let mut project = None;
     let mut days = None;
     let mut limit = None;
     let mut stdin = false;
@@ -226,6 +227,14 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "-p" if project.is_none() => {
+                let name = args
+                    .next()
+                    .filter(|s| !s.starts_with('-'))
+                    .ok_or("expected repo after -p")?;
+                validate_project_name(name)?;
+                project = Some(crate::find_project(&opts.root, name)?.name);
+            }
             "--stdin" if !stdin => stdin = true,
             "--days" | "--limit" => {
                 let n = args
@@ -276,7 +285,10 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             Err(e) => return Err(format!("cannot lock handoff: {e}")),
         }
     }
-    let repo = resolve_project_from_cwd(&opts.root)?.name;
+    let repo = match project {
+        Some(name) => name,
+        None => resolve_project_from_cwd(&opts.root)?.name,
+    };
     validate_project_name(&repo)?;
     if repo.eq_ignore_ascii_case(".git") {
         return Err("invalid handoff repo alias".into());

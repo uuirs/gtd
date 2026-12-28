@@ -24,6 +24,8 @@ Use `$gtd` for recent handoffs and outstanding tasks, `$gtd next` for a recommen
 
 ## Session handoff
 
+All modes support `gtd repos` for discovery. Only when explicitly requested, use `gtd handoff -p <repo>` for a registered alias. For cross-project writes, use the same alias for the comparison read and append. Keep unrelated project context out.
+
 From the current project, read `gtd handoff --limit 5` when earlier work matters. Use `--days N` for a wider window. Verify current code before relying on historical notes. With user authorization, append only new decisions, evidence, corrections and remaining work using `gtd handoff --stdin` or `gtd handoff "text"`. Omit credentials and raw transcripts. No task ID or claim token is required.
 
 Each distinct daily entry commits automatically in the GTD workspace. If `handoff_git_required` is returned, tell the user to initialize Git in their workspace themselves (`git init ~/.gtd` by default). Never initialize or push it on their behalf.
@@ -47,8 +49,8 @@ Global flags (accepted anywhere):
 | Command | Purpose |
 | :--- | :--- |
 | `gtd install-skill codex [--force]` | Install the bundled user skill in `~/.agents/skills/gtd`. Use `--force` to replace differing files. |
-| `gtd handoff [--days N] [--limit N]` | Read the latest day by default, or the last N entries across days with `--limit` |
-| `gtd handoff <text>` or `gtd handoff --stdin` | Append a local-time entry and commit only that file |
+| `gtd handoff [-p <repo>] [--days N] [--limit N]` | Read the latest day by default, or the last N entries across days with `--limit` |
+| `gtd handoff [-p <repo>] <text>` or `gtd handoff [-p <repo>] --stdin` | Append a local-time entry and commit only that file |
 | `gtd init [--name <alias>] [dir]` | Register an existing Git working tree. Use `--name` on name conflict. Report [Git errors](README.md#troubleshooting-gtd-init) by code. Check PATH for `git_unavailable`, permissions and ownership for `git_access_denied`, and Git status for `git_detection_failed`. Only suggest manual `git init` for `not_git_repository` if the user intends to create a repo. |
 | `gtd repos` | List registered repos and active task counts |
 | `gtd prune [--dry-run]` | Remove missing repos |

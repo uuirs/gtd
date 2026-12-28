@@ -88,6 +88,20 @@ fn daily_append_isolated_commits_and_concurrency() {
     assert!(!success(handoff(&a, &ws, &[])).contains("historic"));
     assert!(success(handoff(&a, &ws, &["--days", "2"])).contains("historic"));
     assert!(success(handoff(&a, &ws, &["--limit", "5"])).contains("historic"));
+    success(handoff(&a, &ws, &["-p", "beta", "external update"]));
+    assert!(success(handoff(&b, &ws, &[])).contains("external update"));
+    assert!(success(handoff(&a, &ws, &["-p", "beta", "--limit", "1"])).contains("external update"));
+    assert!(!success(handoff(&a, &ws, &[])).contains("external update"));
+    let head = git(&ws, &["rev-parse", "HEAD"]);
+    for args in [
+        vec!["-p"],
+        vec!["-p", "missing", "oops"],
+        vec!["-p", "../beta"],
+        vec!["-p", "alpha", "-p", "beta", "oops"],
+    ] {
+        assert!(!handoff(&a, &ws, &args).status.success());
+    }
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), head);
     fs::write(&path, "manual edit").unwrap();
     assert!(!handoff(&a, &ws, &["five"]).status.success());
     assert_eq!(fs::read_to_string(&path).unwrap(), "manual edit");

@@ -13,7 +13,7 @@ Switch models, switch agents, or open parallel sessions without re-explaining pr
 
 - **Task Coordination (atomic, no daemon)**: Publish, atomically claim (default `30m` lease TTL with rotating `claim_token`), release, and complete tasks with non-enumerable 6-char IDs, optional `--reply` auto-replies, and crash-safe `fsync` atomic writes.
 - **Zero-intrusion target repos**: Never writes configs, caches, or metadata into target repositories during inspection. Never runs builds, tests, linters, scripts, or `git fetch`. Forces `--no-optional-locks` on every `git` command.
-- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A`, `repos`, `prune`, and `--force`) unless the repo is whitelisted in `[policy].admin_repos`.
+- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A`, `prune`, and `--force`) unless the repo is whitelisted in `[policy].admin_repos`.
 
 ## When to Use gtd
 
@@ -105,7 +105,18 @@ Only the last prompt writes a handoff. Ask for a preview to review it first. Nor
 
 After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
 
+For a targeted session summary, use `$gtd handoff -p <repo>`. To read only, ask Codex to show the named project’s handoff.
+
 ## Daily handoffs
+
+All modes can list registered aliases with `gtd repos` and read or append one named handoff from any directory. Use an existing alias. Unknown aliases fail without fallback. A bare positional argument is always a message. Task access rules still apply.
+
+```bash
+gtd repos --json
+gtd handoff -p api --limit 5
+gtd handoff -p api "Client now retries twice."
+printf '%s\n' 'Next, verify timeouts.' | gtd handoff -p api --stdin
+```
 
 Use `gtd handoff` inside a project to leave decisions, evidence and next steps for a new session. No task, claim token or prior read is required. The current project and its linked worktrees share the same log.
 

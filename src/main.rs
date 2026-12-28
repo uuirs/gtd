@@ -259,15 +259,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
 
     match positional[0].as_str() {
         "handoff" => handoff::run(&opts, &positional[1..]),
-        "repos" => {
-            if restricted {
-                return Err(
-                    "'repos' is disabled in non-interactive mode (policy.restrict_non_tty)"
-                        .to_string(),
-                );
-            }
-            cmd_repos(&opts, &positional[1..])
-        }
+        "repos" => cmd_repos(&opts, &positional[1..]),
         "prune" => {
             if restricted {
                 return Err(
@@ -298,8 +290,9 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
-                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
+                   repos                                        List registered repos and active task counts\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
@@ -330,8 +323,8 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
-                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
@@ -359,8 +352,8 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [--days N] [--limit N]              Read current repo handoffs (default: latest day)\n\
-                   handoff <text>|--stdin                      Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
@@ -1737,7 +1730,6 @@ fn cmd_close(
     Ok(())
 }
 
-#[cfg(test)]
 fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
     let entries = load_registry(root)?;
     entries
@@ -2095,14 +2087,14 @@ mod integration_tests {
         assert!(validate_project_name("../escape").is_err());
         assert!(validate_project_name("a/b").is_err());
 
-        // 9. Policy: restrict_non_tty / require_human_env blocks -A, repos, prune, --force, and cross-repo reads
+        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, prune, --force, and cross-repo task reads
         fs::write(
             &cfg_file,
             "[policy]\nrequire_human_env = true\nadmin_repos = [\"hq\"]\n",
         )
         .unwrap();
         if env::var("GTD_HUMAN").ok().as_deref() != Some("1") {
-            assert!(run(vec!["--root".into(), root_str.clone(), "repos".into()]).is_err());
+            assert!(run(vec!["--root".into(), root_str.clone(), "repos".into()]).is_ok());
             assert!(run(vec!["--root".into(), root_str.clone(), "prune".into()]).is_err());
             assert!(run(vec![
                 "--root".into(),

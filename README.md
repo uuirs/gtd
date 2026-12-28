@@ -50,7 +50,7 @@ cargo install --git https://github.com/uuirs/gtd
 ## Quick Start
 
 ```bash
-# Initialize workspace & register the current repo (runs `git init` if not yet a git repo)
+# Register an existing Git working tree
 cd ~/dev/my-app
 gtd init
 
@@ -75,11 +75,24 @@ gtd claim 01 --token <tok> --ttl 30m
 gtd close <id> --token <new_tok> --result "Shipped and verified"
 ```
 
+### Troubleshooting `gtd init`
+
+Registration requires an existing Git working tree. On detection failure, GTD exits before creating the workspace or modifying the target. Use `--json` to read the error code on stderr.
+
+| Error code | What to do |
+| --- | --- |
+| `git_unavailable` | Install Git or check that the executable is on PATH and can run. |
+| `not_git_repository` | Select an existing working tree. Run `git init` yourself only if you intend to create a repository. |
+| `git_access_denied` | Check directory permissions and repository ownership. |
+| `git_detection_failed` | Run `git status` in the target directory to diagnose other Git errors. |
+
+Initializing the GTD storage directory itself requires no Git installation. GTD never runs `git init`.
+
 ## Commands
 
-Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (operate across all projects even inside a repo), `--all` (include quiet fresh projects or done tasks), `--root <dir>` (override workspace directory).
+Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (operate across all projects even inside a repo), `--all` (include closed tasks), `--root <dir>` (override workspace directory).
 
-- `gtd init [--name <alias>] [dir]` — initialize workspace & register repo (runs `git init` if not yet a git repo)
+- `gtd init [--name <alias>] [dir]` — register an existing Git working tree. If you want to create a new repository, run `git init` in the target directory first.
 - `gtd repos` — list registered repos and active task counts
 - `gtd prune [--dry-run]` — remove missing repos
 - `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)

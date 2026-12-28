@@ -36,7 +36,7 @@ Global flags (accepted anywhere):
 
 | Command | Purpose |
 | :--- | :--- |
-| `gtd init [--name <alias>] [dir]` | Initialize workspace & register repo (runs `git init` if not yet a git repo; requires `--name` on name conflict) |
+| `gtd init [--name <alias>] [dir]` | Register an existing Git working tree. Use `--name` on name conflict. Report [Git errors](README.md#troubleshooting-gtd-init) by code. Check PATH for `git_unavailable`, permissions and ownership for `git_access_denied`, and Git status for `git_detection_failed`. Only suggest manual `git init` for `not_git_repository` if the user intends to create a repo. |
 | `gtd repos` | List registered repos and active task counts |
 | `gtd prune [--dry-run]` | Remove missing repos |
 | `gtd add [-p <repo>] <title...> [--body <text>\|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]` | Add an open task (title <= 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply) |

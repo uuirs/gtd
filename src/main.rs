@@ -76,6 +76,13 @@ struct GlobalOpts {
 }
 
 fn classify_error_code(msg: &str) -> &'static str {
+    match msg {
+        git_ro::UNAVAILABLE => return "git_unavailable",
+        git_ro::NOT_REPO => return "not_git_repository",
+        git_ro::DENIED => return "git_access_denied",
+        git_ro::FAILED => return "git_detection_failed",
+        _ => {}
+    }
     if msg.contains("already claimed") || msg.contains("is claimed; pass --token") {
         "claim_conflict"
     } else if msg.contains("invalid or stale claim token") {
@@ -281,7 +288,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
-                   init [--name <alias>] [dir]                  Register current repo (runs `git init` if not a git repo)\n\
+                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>]\n\
@@ -310,7 +317,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
-                   init [--name <alias>] [dir]                  Initialize workspace & register repo\n\
+                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
@@ -336,7 +343,7 @@ fn print_help(mode: AccessMode) {
                  USAGE:\n\
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
-                   init [--name <alias>] [dir]                  Initialize workspace & register repo (runs `git init` if not a git repo)\n\
+                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
@@ -369,19 +376,6 @@ fn print_help(mode: AccessMode) {
 fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
     let existed = root.exists();
     fs::create_dir_all(root).map_err(|e| format!("failed to create {}: {e}", root.display()))?;
-
-    if !root.join(".git").exists() {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["init", "-b", "main"])
-            .output()
-            .map_err(|e| format!("failed to run git init: {e}"))?;
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr).trim().to_string();
-            return Err(format!("git init failed: {stderr}"));
-        }
-    }
 
     let gitignore_path = root.join(".gitignore");
     if !gitignore_path.exists() {
@@ -422,23 +416,35 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         idx += 1;
     }
 
-    let ws_existed = ensure_workspace_initialized(&opts.root)?;
-    let gtd_root_canon = opts.root.canonicalize().ok();
-
-    let target_dir = match raw_dir {
-        Some(d) => PathBuf::from(&d)
-            .canonicalize()
-            .map_err(|e| format!("invalid directory '{d}': {e}"))?,
-        None => env::current_dir()
-            .map_err(|e| format!("failed to get current directory: {e}"))?
-            .canonicalize()
-            .map_err(|e| format!("failed to resolve current directory: {e}"))?,
+    let target = match raw_dir {
+        Some(d) => PathBuf::from(d),
+        None => env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?,
     };
-    if !target_dir.is_dir() {
-        return Err("target path is not a directory".to_string());
-    }
+    let workspace_only = target == opts.root
+        || target
+            .canonicalize()
+            .is_ok_and(|dir| opts.root.canonicalize().ok().as_ref() == Some(&dir));
+    let main_repo_root = if workspace_only {
+        None
+    } else {
+        let dir = target.canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                git_ro::DENIED.to_string()
+            } else {
+                format!("invalid directory '{}': {e}", target.display())
+            }
+        })?;
+        if !dir.metadata().map_err(git_ro::path_error)?.is_dir() {
+            return Err("target path is not a directory".to_string());
+        }
+        let wt = git_ro::resolve_git_worktree(&dir)?;
+        Some(wt.main_repo_root)
+    };
 
-    if gtd_root_canon.as_deref() == Some(target_dir.as_path()) {
+    let ws_existed = ensure_workspace_initialized(&opts.root)?;
+    let Some(main_repo_root) =
+        main_repo_root.filter(|path| opts.root.canonicalize().ok().as_ref() != Some(path))
+    else {
         if opts.json {
             println!(
                 "{}",
@@ -455,42 +461,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             println!("Initialized GTD workspace.");
         }
         return Ok(());
-    }
-
-    let mut repo_git_initialized = false;
-    let main_repo_root = if let Some(wt) = detect_git_worktree(&target_dir) {
-        wt.main_repo_root
-    } else {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(&target_dir)
-            .args(["init", "-b", "main"])
-            .output()
-            .map_err(|e| format!("failed to run git init: {e}"))?;
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr).trim().to_string();
-            return Err(format!("git init failed: {stderr}"));
-        }
-        repo_git_initialized = true;
-        target_dir
     };
-
-    if gtd_root_canon.as_deref() == Some(main_repo_root.as_path()) {
-        if opts.json {
-            println!(
-                "{}",
-                JsonValue::obj(vec![
-                    ("initialized", JsonValue::Bool(true)),
-                    ("already_existed", JsonValue::Bool(ws_existed)),
-                    ("repo", JsonValue::Null),
-                ])
-                .to_pretty_string()
-            );
-        } else {
-            println!("Initialized GTD workspace.");
-        }
-        return Ok(());
-    }
 
     let mut entries = load_registry(&opts.root)?;
     if let Some(existing) = entries.iter().find(|e| e.path == main_repo_root) {
@@ -510,7 +481,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                     ("repo", JsonValue::Str(existing.name.clone())),
                     ("registered", JsonValue::Bool(false)),
                     ("already_registered", JsonValue::Bool(true)),
-                    ("git_initialized", JsonValue::Bool(repo_git_initialized)),
+                    ("git_initialized", JsonValue::Bool(false)),
                 ])
                 .to_pretty_string()
             );
@@ -554,12 +525,10 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                 ("repo", JsonValue::Str(name)),
                 ("registered", JsonValue::Bool(true)),
                 ("already_registered", JsonValue::Bool(false)),
-                ("git_initialized", JsonValue::Bool(repo_git_initialized)),
+                ("git_initialized", JsonValue::Bool(false)),
             ])
             .to_pretty_string()
         );
-    } else if repo_git_initialized {
-        println!("Initialized git and registered repo `{name}`.");
     } else {
         println!("Registered repo `{name}`.");
     }
@@ -1822,7 +1791,7 @@ mod integration_tests {
             root_str.clone(),
         ])
         .unwrap();
-        assert!(gtd_root.join(".git").exists());
+        assert!(!gtd_root.join(".git").exists());
         assert!(gtd_root.join("config.toml").exists());
         assert!(gtd_root.join("projects.toml").exists());
         let cfg_file = gtd_root.join("config.toml");
@@ -1838,7 +1807,7 @@ mod integration_tests {
         .unwrap();
         assert_eq!(fs::read_to_string(&cfg_file).unwrap(), custom_cfg);
 
-        // 2. `gtd init [dir]` registers existing repos and initializes git if missing
+        // 2. `gtd init [dir]` registers existing repos
         run(vec![
             "--root".into(),
             root_str.clone(),
@@ -1859,22 +1828,24 @@ mod integration_tests {
         assert!(find_project(&gtd_root, "sample_repo").is_ok());
         assert!(find_project(&gtd_root, "sub_repo").is_ok());
 
-        // 2a. `gtd init` on a non-git directory initializes git and registers it; name conflict requires --name
+        // 2a. `gtd init` rejects a non-Git directory without modifying it
         let fresh_dir = base.join("fresh_non_git_repo");
         fs::create_dir_all(&fresh_dir).unwrap();
-        run(vec![
+        let err = run(vec![
             "--root".into(),
             root_str.clone(),
             "init".into(),
             fresh_dir.to_string_lossy().to_string(),
         ])
-        .unwrap();
-        assert!(fresh_dir.join(".git").exists());
-        assert!(find_project(&gtd_root, "fresh_non_git_repo").is_ok());
+        .unwrap_err();
+        assert!(err.contains("git init"));
+        assert!(!fresh_dir.join(".git").exists());
+        assert!(find_project(&gtd_root, "fresh_non_git_repo").is_err());
 
         let dup_parent = base.join("dup_parent");
         let dup_dir = dup_parent.join("sample_repo");
         fs::create_dir_all(&dup_dir).unwrap();
+        git_in(&dup_dir, &["init", "-b", "main"]);
         // Name conflict fails without --name
         assert!(run(vec![
             "--root".into(),

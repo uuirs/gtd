@@ -8,7 +8,7 @@
 
 1. **Local-first & zero daemon**: Plain files in `~/.gtd`, no accounts, no cloud backend, no background daemon, no MCP context injection.
 2. **Agent-agnostic**: Works with any CLI-capable agent (Codex, Claude, Gemini, Cursor, Aider) or human directly from `gtd --help`.
-3. **Read-only on target repos during inspection**: Target repos only need `.git`. Inspection commands never write configs or caches into target repositories, never run builds/tests/linters/scripts/`git fetch`, and force `--no-optional-locks` on every `git` command. (Only explicit `gtd init` runs `git init -b main` if invoked on a non-git directory.)
+3. **Read-only on target repos during inspection**: Target repos only need `.git`. Inspection commands never write configs or caches into target repositories, never run builds/tests/linters/scripts/`git fetch`, and force `--no-optional-locks` on every `git` command. `gtd init` requires an existing Git working tree for registration. Invalid targets fail before workspace creation. Targeting the GTD workspace itself only initializes local storage. Neither operation runs `git init`.
 4. **CLI-only encapsulation & repo isolation**: CLI outputs omit local repository paths, internal storage file paths, and internal routing metadata (`reply_to`, `git_head`, `claim_token`). Commands inside a repo stay strictly scoped to that repo; outside a repo they fail fast instead of silently falling back to all repos or `global`.
 5. **Atomic lease-token coordination**: Task IDs are non-enumerable 6-char hex hashes. Multi-session claiming uses an `O_CREAT | O_EXCL` lockfile (`.tasks.lock`, with automatic stale-lock recovery after `10s`) plus atomic temp-file `rename`, default TTL leases (`30m`, minimum `1m`), and rotating `claim_token`s.
 6. **No embedded LLM**: Deterministic CLI only; analysis, prioritization, and planning stay with the agent or human.
@@ -26,7 +26,6 @@ Agents interact strictly via CLI commands and do not read or edit these files di
 
 ```text
 ~/.gtd/
-├── .git/                        # Version-controlled by `gtd init`
 ├── .gitignore                   # Ignores .DS_Store, .tasks.lock, .tasks.tmp.*
 ├── config.toml                  # Optional settings ([runtime], [policy])
 ├── projects.toml                # Logical repo registry (name, abs path, optional tags)
@@ -35,6 +34,8 @@ Agents interact strictly via CLI commands and do not read or edit these files di
 ```
 
 ## 4. Repo Resolution: Subdirectories, Worktrees & Submodules
+
+For registration, `gtd init` distinguishes Git launch failures (`git_unavailable`), missing repositories (`not_git_repository`) and permission or ownership failures (`git_access_denied`). Git runs with `LC_ALL=C` for consistent diagnostics. Other failures return `git_detection_failed` without suggesting initialization. Successful registrations retain `git_initialized: false` for compatibility.
 
 Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --git-dir --git-common-dir --show-superproject-working-tree` invocation:
 
@@ -64,7 +65,7 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
   - `reply_to` is stored internally as a deduplicated list of subscriber repos (never exposed to workers).
   - When a task is closed via `gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...`, `gtd` atomically appends an `open` reply task (inheriting `thread_id`, `result`, and `result_attachments`) to every subscriber repo (idempotent on repeated `close`; self-reply is rejected).
 - **Concurrency & Crash Recovery**: All mutating task commands acquire `.tasks.lock` (`O_CREAT | O_EXCL`) and write via crash-safe `atomic_write` (temp file + `fsync` + atomic `rename` + parent dir `fsync`). Lockfiles older than `10s` (e.g. after `SIGKILL`) are automatically cleaned up to prevent permanent deadlocks.
-- **External Orchestrator JSON Protocol**: All commands support `--json`. On failure under `--json`, `gtd` emits `{"code": "<machine_code>", "error": "<message>"}` to `stderr` with non-zero exit status, using stable codes (`claim_conflict`, `invalid_token`, `already_closed`, `not_found`, `lock_timeout`, `policy_denied`, `invalid_argument`, `error`).
+- **External Orchestrator JSON Protocol**: All commands support `--json`. On failure under `--json`, `gtd` emits `{"code": "<machine_code>", "error": "<message>"}` to `stderr` with non-zero exit status, using stable codes (`claim_conflict`, `invalid_token`, `already_closed`, `not_found`, `lock_timeout`, `policy_denied`, `git_unavailable`, `not_git_repository`, `git_access_denied`, `git_detection_failed`, `invalid_argument`, `error`).
 
 ## 6. Proposal: Opt-in knowledge handoff between sessions
 

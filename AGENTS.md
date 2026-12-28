@@ -20,6 +20,8 @@ Any agent without external skills can operate it directly from `gtd --help`.
 
 ## Optional Codex skill
 
+Use `$gtd help` for usage without accessing project data, `$gtd repos` for discovery and `$gtd -p <repo>` for the named project’s five latest handoff entries only. Use `$gtd handoff -p <repo>` to append a targeted session update when requested.
+
 Use `$gtd` for recent handoffs and outstanding tasks, `$gtd next` for a recommendation or `$gtd status` for progress. These prompts do not change tasks or append entries. An explicit `$gtd handoff` authorizes an incremental session entry unless a preview is requested. Skip empty updates.
 
 ## Session handoff

@@ -79,7 +79,7 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 
 ### Optional Codex integration
 
-`gtd install-skill codex` installs embedded instructions and explicit-invocation metadata in the user skill directory independently of project resolution. Codex interprets `$gtd`, `next`, `status` and `handoff`. It selects session deltas and recommends work. Rust owns repository scope, task state, deduplication and commits. The integration has no background capture or session hooks.
+`gtd install-skill codex` installs embedded instructions and explicit-invocation metadata in the user skill directory independently of project resolution. Codex handles `$gtd help` without project access and maps `$gtd repos` to registry discovery. `$gtd -p <repo>` reads only the named handoff log. `$gtd handoff -p <repo>` targets the same alias for comparison and append. Default context recovery, task recommendations and status remain local. It selects session deltas and recommends work. Rust owns repository scope, task state, deduplication and commits. The integration has no background capture or session hooks.
 
 ## 7. Proposal: Opt-in knowledge handoff between sessions
 

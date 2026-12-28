@@ -92,20 +92,24 @@ Initializing the GTD storage directory itself requires no Git installation. GTD 
 
 Run `gtd install-skill codex` once as your user, from any directory. The binary includes [the skill](skills/gtd/SKILL.md) and its invocation policy. Installation writes to `~/.agents/skills/gtd`. Restart Codex if the skill does not appear. Keep `gtd` on PATH.
 
-Use these prompts in Codex inside a Git project.
+Use these prompts in Codex. Unqualified project requests use the current Git repository.
 
 | Prompt | Behavior |
 | --- | --- |
 | `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
+| `$gtd help` | Show all eight prompts and their read or write behavior without accessing project data. |
+| `$gtd repos` | List registered aliases and active task counts. |
+| `$gtd -p <repo>` | Summarize the named project’s five latest handoff entries without querying tasks. |
 | `$gtd next` | Recommend an available task without claiming it. |
 | `$gtd status` | Summarize progress including closed tasks and blockers. |
 | `$gtd handoff` | Compare the current session with recent entries and append new information using `gtd handoff --stdin`. Skip empty updates. |
+| `$gtd handoff -p <repo>` | Append only session updates relevant to the named project. |
 
-Only the last prompt writes a handoff. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
+Only the two handoff prompts write entries. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
 
 After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
 
-For a targeted session summary, use `$gtd handoff -p <repo>`. To read only, ask Codex to show the named project’s handoff.
+For example, `$gtd -p api` reads recent entries and `$gtd handoff -p api` records a session update. Use an alias from `$gtd repos`.
 
 ## Daily handoffs
 

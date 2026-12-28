@@ -126,6 +126,8 @@ pub struct TaskItem {
     pub thread: Option<String>,
     pub status: TaskStatus,
     pub date: String,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
     pub project: String,
     pub owner: Option<String>,
     pub claim_expires_at: Option<String>,
@@ -222,6 +224,8 @@ impl TaskItem {
         fields.extend([
             ("status", JsonValue::Str(self.status.as_str().to_string())),
             ("date", JsonValue::Str(self.date.clone())),
+            ("created_at", JsonValue::opt_str(self.created_at.as_deref())),
+            ("updated_at", JsonValue::opt_str(self.updated_at.as_deref())),
             ("project", JsonValue::Str(self.project.clone())),
             ("owner", JsonValue::opt_str(self.owner.as_deref())),
             (
@@ -256,6 +260,8 @@ impl TaskItem {
         fields.extend([
             ("status", JsonValue::Str(self.status.as_str().to_string())),
             ("date", JsonValue::Str(self.date.clone())),
+            ("created_at", JsonValue::opt_str(self.created_at.as_deref())),
+            ("updated_at", JsonValue::opt_str(self.updated_at.as_deref())),
             ("project", JsonValue::Str(self.project.clone())),
             ("owner", JsonValue::opt_str(self.owner.as_deref())),
             (
@@ -304,6 +310,12 @@ impl TaskItem {
             .filter(|s| !s.is_empty() && *s != self.id)
         {
             out.push_str(&format!("  thread: `{th}`\n"));
+        }
+        if let Some(ts) = self.created_at.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("  created_at: `{ts}`\n"));
+        }
+        if let Some(ts) = self.updated_at.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("  updated_at: `{ts}`\n"));
         }
         if self.status == TaskStatus::Claimed {
             if let Some(exp) = self.claim_expires_at.as_deref().filter(|s| !s.is_empty()) {
@@ -737,12 +749,15 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
     let id = generate_task_id(&items, &params.project, &trimmed);
-    let date: String = now_rfc3339_utc().chars().take(10).collect();
+    let now_ts = now_rfc3339_utc();
+    let date: String = now_ts.chars().take(10).collect();
     let item = TaskItem {
         id,
         thread,
         status: TaskStatus::Open,
         date,
+        created_at: Some(now_ts.clone()),
+        updated_at: Some(now_ts),
         project: params.project,
         owner: None,
         claim_expires_at: None,
@@ -849,6 +864,7 @@ pub fn claim_task(
             }
         }
     }
+    item.updated_at = Some(now_rfc3339_utc());
     let updated = item.clone();
     save_tasks_unlocked(root, &items)?;
     Ok(ClaimTaskOutcome {
@@ -899,6 +915,7 @@ pub fn release_task(
             item.owner = None;
             item.claim_expires_at = None;
             item.claim_token = None;
+            item.updated_at = Some(now_rfc3339_utc());
         }
     }
     let updated = item.clone();
@@ -946,10 +963,12 @@ pub fn close_task(
     }
 
     let was_closed = items[pos].status.is_closed();
+    let now_ts = now_rfc3339_utc();
     items[pos].status = resolution.to_status();
     items[pos].owner = None;
     items[pos].claim_expires_at = None;
     items[pos].claim_token = None;
+    items[pos].updated_at = Some(now_ts.clone());
     if cleaned_result.is_some() {
         items[pos].result = cleaned_result.clone();
     }
@@ -960,7 +979,7 @@ pub fn close_task(
 
     let mut reply_tasks = Vec::new();
     if !was_closed {
-        let date: String = now_rfc3339_utc().chars().take(10).collect();
+        let date: String = now_ts.chars().take(10).collect();
         let prefix = resolution.reply_prefix();
         let reply_title = format!("[{prefix} @{}#{}] {}", updated.project, updated.id, updated.title);
         let reply_body = updated.result.clone().or_else(|| {
@@ -982,6 +1001,8 @@ pub fn close_task(
                 thread: Some(thread_id.clone()),
                 status: TaskStatus::Open,
                 date: date.clone(),
+                created_at: Some(now_ts.clone()),
+                updated_at: Some(now_ts.clone()),
                 project: target_proj.clone(),
                 owner: None,
                 claim_expires_at: None,
@@ -1079,6 +1100,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
+    let now_ts = now_rfc3339_utc();
     if targets.len() == 1 {
         let target = &targets[0];
         if target == &source_project && params.extra_reply_to.is_empty() && cleaned_title.is_none() {
@@ -1092,6 +1114,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         item.owner = None;
         item.claim_expires_at = None;
         item.claim_token = None;
+        item.updated_at = Some(now_ts);
         if let Some(t) = cleaned_title {
             item.title = t;
         }
@@ -1124,6 +1147,8 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             thread: Some(inherited_thread.clone()),
             status: TaskStatus::Open,
             date: src.date.clone(),
+            created_at: src.created_at.clone().or_else(|| Some(now_ts.clone())),
+            updated_at: Some(now_ts.clone()),
             project: target,
             owner: None,
             claim_expires_at: None,
@@ -1208,6 +1233,24 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
                         .unwrap_or_else(|| v.to_string());
                     if !parsed.is_empty() {
                         current.thread = Some(parsed);
+                    }
+                    continue;
+                } else if let Some(val) = indented.strip_prefix("created_at:") {
+                    let v = val.trim();
+                    let parsed = parse_backtick_token(v)
+                        .map(|(tok, _)| tok.to_string())
+                        .unwrap_or_else(|| v.to_string());
+                    if !parsed.is_empty() {
+                        current.created_at = Some(parsed);
+                    }
+                    continue;
+                } else if let Some(val) = indented.strip_prefix("updated_at:") {
+                    let v = val.trim();
+                    let parsed = parse_backtick_token(v)
+                        .map(|(tok, _)| tok.to_string())
+                        .unwrap_or_else(|| v.to_string());
+                    if !parsed.is_empty() {
+                        current.updated_at = Some(parsed);
                     }
                     continue;
                 } else if let Some(val) = indented.strip_prefix("claim_expires_at:") {
@@ -1329,6 +1372,8 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             thread: None,
             status,
             date,
+            created_at: None,
+            updated_at: None,
             project,
             owner,
             claim_expires_at: None,

@@ -88,12 +88,58 @@ struct GlobalOpts {
     all_projects: bool,
 }
 
+fn classify_error_code(msg: &str) -> &'static str {
+    if msg.contains("already claimed") || msg.contains("is claimed; pass --token") {
+        "claim_conflict"
+    } else if msg.contains("invalid or stale claim token") {
+        "invalid_token"
+    } else if msg.contains("cannot forward closed task")
+        || msg.contains("is already done")
+        || msg.contains("is already rejected")
+        || msg.contains("is already blocked")
+    {
+        "already_closed"
+    } else if msg.contains("not found") || msg.contains("is not registered") {
+        "not_found"
+    } else if msg.contains("timed out waiting for task lock") {
+        "lock_timeout"
+    } else if msg.contains("snapshot mismatch") || msg.contains("changed since") {
+        "snapshot_mismatch"
+    } else if msg.contains("is disabled in")
+        || msg.contains("cannot access repo")
+        || msg.contains("is not allowed on")
+    {
+        "policy_denied"
+    } else if msg.contains("usage:")
+        || msg.contains("missing value")
+        || msg.contains("unexpected argument")
+        || msg.contains("cannot combine")
+        || msg.contains("exceeds")
+        || msg.contains("cannot be empty")
+        || msg.contains("invalid ")
+        || msg.contains("minimum ")
+    {
+        "invalid_argument"
+    } else {
+        "error"
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    let json_mode = args.iter().any(|a| a == "--json");
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("error: {msg}");
+            if json_mode {
+                let err_json = JsonValue::obj(vec![
+                    ("code", JsonValue::Str(classify_error_code(&msg).to_string())),
+                    ("error", JsonValue::Str(msg)),
+                ]);
+                eprintln!("{}", err_json.to_pretty_string());
+            } else {
+                eprintln!("error: {msg}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -1218,6 +1264,8 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
             fields.extend([
                 ("status", JsonValue::Str(item.status.as_str().to_string())),
                 ("date", JsonValue::Str(item.date.clone())),
+                ("created_at", JsonValue::opt_str(item.created_at.as_deref())),
+                ("updated_at", JsonValue::opt_str(item.updated_at.as_deref())),
                 ("project", JsonValue::Str(item.project.clone())),
                 ("owner", JsonValue::opt_str(item.owner.as_deref())),
                 (
@@ -1610,6 +1658,14 @@ fn cmd_claim(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
                         JsonValue::Str(claimed.status.as_str().to_string()),
                     ),
                     ("date", JsonValue::Str(claimed.date.clone())),
+                    (
+                        "created_at",
+                        JsonValue::opt_str(claimed.created_at.as_deref()),
+                    ),
+                    (
+                        "updated_at",
+                        JsonValue::opt_str(claimed.updated_at.as_deref()),
+                    ),
                     ("project", JsonValue::Str(claimed.project.clone())),
                     ("owner", JsonValue::opt_str(claimed.owner.as_deref())),
                     (
@@ -2976,6 +3032,30 @@ mod integration_tests {
         let rerouted = get_task(&gtd_root, &t.id, Some("svc_a")).unwrap();
         assert_eq!(rerouted.body.as_deref(), Some("confidential payload"));
         assert!(rerouted.reply_to.is_empty());
+        assert!(rerouted.created_at.is_some());
+        assert!(rerouted.updated_at.is_some());
+
+        // Verify machine-readable error code classification
+        assert_eq!(
+            classify_error_code("task 'abc123' is already claimed by 'codex'"),
+            "claim_conflict"
+        );
+        assert_eq!(
+            classify_error_code("invalid or stale claim token for task 'abc123'"),
+            "invalid_token"
+        );
+        assert_eq!(
+            classify_error_code("task 'abc123' is already blocked"),
+            "already_closed"
+        );
+        assert_eq!(
+            classify_error_code("cannot access repo 'b' via 'tasks' from '@a'"),
+            "policy_denied"
+        );
+        assert_eq!(
+            classify_error_code("task 'abc123' not found"),
+            "not_found"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

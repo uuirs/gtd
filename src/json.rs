@@ -4,7 +4,6 @@ use std::fmt::Write;
 pub enum JsonValue {
     Null,
     Bool(bool),
-    Int(i64),
     Uint(u64),
     Str(String),
     Array(Vec<JsonValue>),
@@ -38,9 +37,6 @@ impl JsonValue {
         match self {
             JsonValue::Null => out.push_str("null"),
             JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            JsonValue::Int(n) => {
-                let _ = write!(out, "{n}");
-            }
             JsonValue::Uint(n) => {
                 let _ = write!(out, "{n}");
             }

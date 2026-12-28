@@ -11,11 +11,9 @@ A local-first project and task management CLI for humans and AI agents, written 
 
 Switch models, switch agents, or open parallel sessions without re-explaining project state or copying chat history:
 
-- **Project Awareness (read-only)**: Detects which local Git repositories actually changed (`HEAD` + staged index + working tree) so agents skip redundant codebase reads.
 - **Task Coordination (atomic, no daemon)**: Publish, atomically claim (default `30m` lease TTL with rotating `claim_token`), release, and complete tasks with non-enumerable 6-char IDs, optional `--reply` auto-replies, and crash-safe `fsync` atomic writes.
 - **Zero-intrusion target repos**: Never writes configs, caches, or metadata into target repositories during inspection. Never runs builds, tests, linters, scripts, or `git fetch`. Forces `--no-optional-locks` on every `git` command.
 - **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A`, `repos`, `prune`, and `--force`) unless the repo is whitelisted in `[policy].admin_repos`.
-- **Race-free observation**: `gtd check` emits a `snapshot_id`; `gtd record --if <snapshot>` refuses to mark a project `fresh` if anything changed while reading.
 
 ## When to Use gtd
 
@@ -56,8 +54,7 @@ cargo install --git https://github.com/uuirs/gtd
 cd ~/dev/my-app
 gtd init
 
-# Check all changed repos and active tasks across the workspace
-gtd check -A --json
+# List active tasks across the workspace (admin)
 gtd tasks -A
 
 # Publish tasks for parallel sessions
@@ -67,8 +64,6 @@ gtd add -p other-app "Optimize path resolution" --reply
 # Inside a repo directory (or worktree/submodule), commands default to the logical repo
 gtd add "Fix edge case in parser" --body "Handle trailing whitespace"
 gtd tasks --open
-gtd check
-gtd record --if <snapshot_id>
 
 # List registered repos or prune missing ones
 gtd repos
@@ -86,9 +81,7 @@ Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (opera
 
 - `gtd init [--name <alias>] [dir]` — initialize workspace & register repo (runs `git init` if not yet a git repo)
 - `gtd repos` — list registered repos and active task counts
-- `gtd prune [--dry-run]` — remove missing repos and orphaned worktree snapshots
-- `gtd check [repo|.] [-A] [--all]` — check repo changes & active tasks (defaults to CWD repo when inside one)
-- `gtd record [repo] [--if <snapshot>]` — mark current repo state observed
+- `gtd prune [--dry-run]` — remove missing repos
 - `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)
 - `gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>] [--force]` — forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) to target repo(s) without opening contents
 - `gtd show <id> [--export [dir]]` — show full task details (`body`, `result`, attachments) and optionally export attachments to a directory

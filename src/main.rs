@@ -1,4 +1,3 @@
-mod code_ro;
 mod config;
 mod git_ro;
 mod hash;
@@ -6,16 +5,12 @@ mod json;
 mod registry;
 mod task;
 mod time;
-mod view;
-
-use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -28,10 +23,7 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
         .ok_or_else(|| format!("invalid target path: {}", path.display()))?;
     fs::create_dir_all(parent)
         .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
 
@@ -46,7 +38,10 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("failed to write temp file {}: {e}", tmp_path.display()));
+        return Err(format!(
+            "failed to write temp file {}: {e}",
+            tmp_path.display()
+        ));
     }
 
     if let Err(e) = fs::rename(&tmp_path, path) {
@@ -60,9 +55,8 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-use crate::code_ro::inspect_code;
 use crate::config::{write_default_config_if_missing, Config};
-use crate::git_ro::{detect_git_toplevel, detect_git_worktree, inspect_changes, inspect_git};
+use crate::git_ro::{detect_git_toplevel, detect_git_worktree};
 use crate::json::JsonValue;
 use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
@@ -70,16 +64,9 @@ use crate::registry::{
 use crate::task::{
     add_task, claim_task, close_task, counts_by_project, export_task_attachments, forward_task,
     get_task, load_tasks, prune_orphan_attachments, release_task, store_attachment, AddTaskParams,
-    CloseResolution, ForwardTaskParams, TaskCounts, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
+    CloseResolution, ForwardTaskParams, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
 };
-use crate::time::{
-    format_duration_short, now_rfc3339_utc, now_unix_secs, parse_duration_secs, parse_rfc3339_utc,
-};
-use crate::view::{
-    compute_freshness, default_agent_body, load_view, load_view_for, prune_orphan_worktree_views,
-    remove_project_views, render_auto_block, view_path_for, write_view_for, Freshness,
-    ProjectCheckResult, ViewMeta,
-};
+use crate::time::{format_duration_short, now_unix_secs, parse_duration_secs, parse_rfc3339_utc};
 
 struct GlobalOpts {
     root: PathBuf,
@@ -103,8 +90,6 @@ fn classify_error_code(msg: &str) -> &'static str {
         "not_found"
     } else if msg.contains("timed out waiting for task lock") {
         "lock_timeout"
-    } else if msg.contains("snapshot mismatch") || msg.contains("changed since") {
-        "snapshot_mismatch"
     } else if msg.contains("is disabled in")
         || msg.contains("cannot access repo")
         || msg.contains("is not allowed on")
@@ -133,7 +118,10 @@ fn main() -> ExitCode {
         Err(msg) => {
             if json_mode {
                 let err_json = JsonValue::obj(vec![
-                    ("code", JsonValue::Str(classify_error_code(&msg).to_string())),
+                    (
+                        "code",
+                        JsonValue::Str(classify_error_code(&msg).to_string()),
+                    ),
                     ("error", JsonValue::Str(msg)),
                 ]);
                 eprintln!("{}", err_json.to_pretty_string());
@@ -273,8 +261,6 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
             }
             cmd_prune(&opts, &positional[1..])
         }
-        "check" => cmd_check(&opts, &cfg, &positional[1..], restricted),
-        "record" => cmd_record(&opts, &cfg, &positional[1..], restricted),
         "add" => cmd_add(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
@@ -296,8 +282,6 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    init [--name <alias>] [dir]                  Register current repo (runs `git init` if not a git repo)\n\
-                   check [--all]                                Check current repo changes & active tasks\n\
-                   record [--if <snapshot>]                     Mark current repo state observed\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>]\n\
@@ -311,12 +295,12 @@ fn print_help(mode: AccessMode) {
                                                                 Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
                  GLOBAL FLAGS:\n\
                    --json    Machine-readable JSON output\n\
-                   --all     Include fresh status (check) or closed tasks (tasks)\n\n\
+                   --all     Include closed tasks\n\n\
                  WORKFLOW:\n\
-                   1. Run `gtd check --json` and `gtd tasks --open --json` in the current repo.\n\
-                   2. Skip re-reading code when `needs_code_read` is false.\n\
+                   1. Run `gtd tasks --open --json` in the current repo.\n\
+                   2. Inspect a task with `gtd show <id>`.\n\
                    3. Claim with `gtd claim <id> --ttl 30m --json` (save `claim_token`).\n\
-                   4. Renew with `--token <tok>`, finish with `gtd record --if <snapshot_id>` and `gtd close <id> --token <tok>`."
+                   4. Renew with `--token <tok>`, finish with `gtd close <id> --token <tok>`."
             );
         }
         AccessMode::AdminNonTty => {
@@ -328,9 +312,7 @@ fn print_help(mode: AccessMode) {
                  COMMANDS:\n\
                    init [--name <alias>] [dir]                  Initialize workspace & register repo\n\
                    repos                                        List registered repos and active task counts\n\
-                   prune [--dry-run]                            Remove missing repos, orphaned worktrees, and unused attachments\n\
-                   check [repo|.] [-A] [--all]                  Check repo changes & active tasks\n\
-                   record [repo] [--if <snapshot>]              Mark repo state observed\n\
+                   prune [--dry-run]                            Remove missing repos and unused attachments\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
                                                                 Dispatch a task (title <= 256 chars; use --reply for auto-reply)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
@@ -339,10 +321,10 @@ fn print_help(mode: AccessMode) {
                                                                 List tasks across repos (titles, status, thread & metadata only)\n\n\
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output\n\
-                   -A, --all-projects    Operate across all repos (`check`, `tasks` titles only)\n\
-                   --all                 Include quiet fresh repos (check) or closed tasks (tasks)\n\n\
+                   -A, --all-projects    Operate across all repos (task metadata only)\n\
+                   --all                 Include closed tasks\n\n\
                  COORDINATOR WORKFLOW:\n\
-                   1. Inspect the global board with `gtd repos --json`, `gtd check -A --json`, and `gtd tasks -A --json` (titles & thread only).\n\
+                   1. Inspect the global board with `gtd repos --json` and `gtd tasks -A --json` (titles & thread only).\n\
                    2. Forward incoming or misrouted tasks with `gtd forward <id> <repo>... [--reply]` without opening their contents.\n\
                    3. Trace cross-repo chains with `gtd tasks -A --all --thread <id>` and dispatch new work via `gtd add -p <repo> <title> --reply`."
             );
@@ -356,9 +338,7 @@ fn print_help(mode: AccessMode) {
                  COMMANDS:\n\
                    init [--name <alias>] [dir]                  Initialize workspace & register repo (runs `git init` if not a git repo)\n\
                    repos                                        List registered repos and active task counts\n\
-                   prune [--dry-run]                            Remove missing repos and orphaned worktree snapshots\n\
-                   check [repo|.] [-A] [--all]                  Check repo changes & active tasks (CWD repo; requires <repo> or -A outside git)\n\
-                   record [repo] [--if <snapshot>]              Mark current repo state observed (defaults to CWD repo)\n\
+                   prune [--dry-run]                            Remove missing repos and unused attachments\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
                    forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>] [--force]\n\
@@ -373,13 +353,13 @@ fn print_help(mode: AccessMode) {
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output (preferred for AI agents)\n\
                    -A, --all-projects    Operate across all registered repos even inside a repo\n\
-                   --all                 Include quiet fresh repos (check) or closed tasks (tasks)\n\
+                   --all                 Include closed tasks\n\
                    --root <dir>          Override workspace directory\n\n\
                  AGENT WORKFLOW:\n\
-                   1. Inside a repo, run `gtd check --json` and `gtd tasks --json` for the current repo.\n\
-                   2. Skip re-reading code when `needs_code_read` is false (local Git state unchanged).\n\
+                   1. Inside a repo, run `gtd tasks --json` for the current repo.\n\
+                   2. Inspect a task with `gtd show <id>`.\n\
                    3. Claim work with `gtd claim <id> --ttl 30m --json` (save the returned `claim_token`).\n\
-                   4. Renew with `gtd claim <id> --token <tok> --ttl 30m`, and finish with `gtd record --if <snapshot_id>` and `gtd close <id> --token <tok>`.\n\
+                   4. Renew with `gtd claim <id> --token <tok> --ttl 30m`, and finish with `gtd close <id> --token <tok>`.\n\
                    Target repos are strictly read-only during inspection (`--no-optional-locks`)."
             );
         }
@@ -418,10 +398,6 @@ fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
     if !reg_path.exists() {
         save_registry(root, &[])?;
     }
-
-    let views_dir = root.join("views");
-    fs::create_dir_all(&views_dir)
-        .map_err(|e| format!("failed to create {}: {e}", views_dir.display()))?;
 
     Ok(existed)
 }
@@ -604,15 +580,8 @@ fn sanitize_discovered_name(raw_name: &str) -> String {
         .replace("..", "-")
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedTarget {
-    entry: ProjectEntry,
-    inspect_path: PathBuf,
-    worktree_name: Option<String>,
-}
-
 /// Resolves the Git repo/worktree containing `dir`, auto-registering the logical main repo if not yet listed.
-fn ensure_target_for_dir(root: &Path, dir: &Path) -> Result<Option<ResolvedTarget>, String> {
+fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry>, String> {
     let Some(wt) = detect_git_worktree(dir) else {
         return Ok(None);
     };
@@ -624,11 +593,7 @@ fn ensure_target_for_dir(root: &Path, dir: &Path) -> Result<Option<ResolvedTarge
 
     let mut entries = load_registry(root)?;
     if let Some(existing) = entries.iter().find(|e| e.path == wt.main_repo_root) {
-        return Ok(Some(ResolvedTarget {
-            entry: existing.clone(),
-            inspect_path: wt.worktree_root,
-            worktree_name: wt.worktree_name,
-        }));
+        return Ok(Some(existing.clone()));
     }
 
     let raw_name = wt
@@ -657,49 +622,18 @@ fn ensure_target_for_dir(root: &Path, dir: &Path) -> Result<Option<ResolvedTarge
     entries.push(entry.clone());
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     save_registry(root, &entries)?;
-    Ok(Some(ResolvedTarget {
-        entry,
-        inspect_path: wt.worktree_root,
-        worktree_name: wt.worktree_name,
-    }))
-}
-
-fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry>, String> {
-    Ok(ensure_target_for_dir(root, dir)?.map(|t| t.entry))
-}
-
-fn try_resolve_target_from_cwd(root: &Path) -> Result<Option<ResolvedTarget>, String> {
-    let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
-    ensure_target_for_dir(root, &cwd)
-}
-
-fn resolve_target_from_cwd(root: &Path) -> Result<ResolvedTarget, String> {
-    try_resolve_target_from_cwd(root)?.ok_or_else(|| {
-        "not inside a target git repository; specify <project> explicitly".to_string()
-    })
-}
-
-fn resolve_target_or_cwd(root: &Path, name: Option<&str>) -> Result<ResolvedTarget, String> {
-    match name {
-        None | Some(".") => resolve_target_from_cwd(root),
-        Some(n) => {
-            let entry = find_project(root, n)?;
-            let inspect_path = entry.path.clone();
-            Ok(ResolvedTarget {
-                entry,
-                inspect_path,
-                worktree_name: None,
-            })
-        }
-    }
+    Ok(Some(entry))
 }
 
 fn try_resolve_project_from_cwd(root: &Path) -> Result<Option<ProjectEntry>, String> {
-    Ok(try_resolve_target_from_cwd(root)?.map(|t| t.entry))
+    let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
+    ensure_project_for_dir(root, &cwd)
 }
 
 fn resolve_project_from_cwd(root: &Path) -> Result<ProjectEntry, String> {
-    Ok(resolve_target_from_cwd(root)?.entry)
+    try_resolve_project_from_cwd(root)?.ok_or_else(|| {
+        "not inside a target git repository; specify <project> explicitly".to_string()
+    })
 }
 
 fn is_valid_git_target(path: &Path) -> bool {
@@ -717,30 +651,14 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut rows = Vec::with_capacity(entries.len());
     for entry in entries {
         let valid = is_valid_git_target(&entry.path);
-        let view = load_view(&opts.root, &entry);
-        let freshness = if !valid {
-            Freshness::Missing.as_str().to_string()
-        } else if let Some(doc) = &view {
-            if doc.meta.observed_head.is_some() {
-                if doc.meta.freshness.is_empty() {
-                    Freshness::Fresh.as_str().to_string()
-                } else {
-                    doc.meta.freshness.clone()
-                }
-            } else {
-                Freshness::Unobserved.as_str().to_string()
-            }
-        } else {
-            Freshness::Unobserved.as_str().to_string()
-        };
         let counts = task_counts.get(&entry.name).copied().unwrap_or_default();
-        rows.push((entry, valid, freshness, counts));
+        rows.push((entry, valid, counts));
     }
 
     if opts.json {
         let arr = JsonValue::Array(
             rows.iter()
-                .map(|(entry, valid, freshness, counts)| {
+                .map(|(entry, valid, counts)| {
                     JsonValue::obj(vec![
                         ("name", JsonValue::Str(entry.name.clone())),
                         (
@@ -754,7 +672,6 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                             ),
                         ),
                         ("valid", JsonValue::Bool(*valid)),
-                        ("freshness", JsonValue::Str(freshness.clone())),
                         ("open_tasks", JsonValue::Uint(counts.open as u64)),
                         ("claimed_tasks", JsonValue::Uint(counts.claimed as u64)),
                     ])
@@ -765,13 +682,14 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     } else if rows.is_empty() {
         println!("No repos registered. Run `gtd init` inside a repo.");
     } else {
-        for (entry, _valid, freshness, counts) in &rows {
+        for (entry, valid, counts) in &rows {
             let tasks_part = if counts.open > 0 || counts.claimed > 0 {
                 format!(", {} open, {} claimed", counts.open, counts.claimed)
             } else {
                 String::new()
             };
-            println!("- `{}` (`{freshness}`{tasks_part})", entry.name);
+            let status = if *valid { "valid" } else { "missing" };
+            println!("- `{}` (`{status}`{tasks_part})", entry.name);
         }
     }
     Ok(())
@@ -793,19 +711,13 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         if is_valid_git_target(&entry.path) {
             kept.push(entry);
         } else {
-            let view_removed = if !dry_run {
-                remove_project_views(&opts.root, &entry.name)?
-            } else {
-                view_path_for(&opts.root, &entry.name, None).exists()
-            };
-            pruned.push((entry, view_removed));
+            pruned.push(entry);
         }
     }
 
     if !dry_run && !pruned.is_empty() {
         save_registry(&opts.root, &kept)?;
     }
-    let pruned_worktrees = prune_orphan_worktree_views(&opts.root, dry_run);
     let pruned_attachments = prune_orphan_attachments(&opts.root, dry_run)?;
 
     if opts.json {
@@ -813,10 +725,6 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             "{}",
             JsonValue::obj(vec![
                 ("dry_run", JsonValue::Bool(dry_run)),
-                (
-                    "pruned_worktree_views",
-                    JsonValue::Uint(pruned_worktrees as u64),
-                ),
                 (
                     "pruned_attachments",
                     JsonValue::Uint(pruned_attachments as u64),
@@ -826,11 +734,8 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                     JsonValue::Array(
                         pruned
                             .iter()
-                            .map(|(e, vr)| {
-                                JsonValue::obj(vec![
-                                    ("name", JsonValue::Str(e.name.clone())),
-                                    ("view_removed", JsonValue::Bool(*vr)),
-                                ])
+                            .map(|e| {
+                                JsonValue::obj(vec![("name", JsonValue::Str(e.name.clone()))])
                             })
                             .collect(),
                     ),
@@ -838,18 +743,15 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             ])
             .to_pretty_string()
         );
-    } else if pruned.is_empty() && pruned_worktrees == 0 && pruned_attachments == 0 {
+    } else if pruned.is_empty() && pruned_attachments == 0 {
         println!("All registered repos are valid; nothing to prune.");
     } else {
         let verb = if dry_run { "Would prune" } else { "Pruned" };
         if !pruned.is_empty() {
             println!("{verb} {} invalid repo(s):", pruned.len());
-            for (e, _) in &pruned {
+            for e in &pruned {
                 println!("- `{}`", e.name);
             }
-        }
-        if pruned_worktrees > 0 {
-            println!("{verb} {pruned_worktrees} orphaned worktree view(s).");
         }
         if pruned_attachments > 0 {
             println!("{verb} {pruned_attachments} orphaned attachment blob(s).");
@@ -857,8 +759,6 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
-
-
 
 fn default_agent_owner() -> String {
     env::var("GTD_AGENT")
@@ -904,7 +804,12 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
-fn cmd_add(opts: &GlobalOpts, cfg: &Config, args: &[String], mode: AccessMode) -> Result<(), String> {
+fn cmd_add(
+    opts: &GlobalOpts,
+    cfg: &Config,
+    args: &[String],
+    mode: AccessMode,
+) -> Result<(), String> {
     let mut explicit_project: Option<String> = None;
     let mut body: Option<String> = None;
     let mut body_stdin = false;
@@ -1205,9 +1110,8 @@ fn resolve_task_scope(
         }
         return Ok(None);
     }
-    let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
-        "not inside a target git repository; pass -A/--all-projects".to_string()
-    })?;
+    let entry = try_resolve_project_from_cwd(&opts.root)?
+        .ok_or_else(|| "not inside a target git repository; pass -A/--all-projects".to_string())?;
     Ok(Some(entry.name))
 }
 
@@ -1243,8 +1147,8 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     let item = get_task(&opts.root, &id, scope.as_deref())?;
 
     let exported = if do_export {
-        let dest = export_dir
-            .unwrap_or_else(|| env::temp_dir().join(format!("gtd-export-{}", item.id)));
+        let dest =
+            export_dir.unwrap_or_else(|| env::temp_dir().join(format!("gtd-export-{}", item.id)));
         export_task_attachments(&opts.root, &item, &dest)?
     } else {
         Vec::new()
@@ -1545,9 +1449,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
             let start = offset + 1;
             let end = offset + page.len();
             if end < total {
-                let lim_hint = limit
-                    .map(|l| format!(" --limit {l}"))
-                    .unwrap_or_default();
+                let lim_hint = limit.map(|l| format!(" --limit {l}")).unwrap_or_default();
                 println!(
                     "_Showing {start}-{end} of {total} task(s) (next: --offset {end}{lim_hint})._"
                 );
@@ -1738,21 +1640,30 @@ fn cmd_close(
         match args[idx].as_str() {
             "--done" => {
                 if resolution_set {
-                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                    return Err(
+                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
+                            .to_string(),
+                    );
                 }
                 resolution = CloseResolution::Done;
                 resolution_set = true;
             }
             "--reject" | "--rejected" => {
                 if resolution_set {
-                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                    return Err(
+                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
+                            .to_string(),
+                    );
                 }
                 resolution = CloseResolution::Rejected;
                 resolution_set = true;
             }
             "--blocked" | "--block" => {
                 if resolution_set {
-                    return Err("cannot combine multiple close status flags (--done, --reject, --blocked)".to_string());
+                    return Err(
+                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
+                            .to_string(),
+                    );
                 }
                 resolution = CloseResolution::Blocked;
                 resolution_set = true;
@@ -1839,6 +1750,7 @@ fn cmd_close(
     Ok(())
 }
 
+#[cfg(test)]
 fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
     let entries = load_registry(root)?;
     entries
@@ -1847,445 +1759,14 @@ fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
         .ok_or_else(|| format!("project '{name}' is not registered"))
 }
 
-fn check_single_target(
-    root: &Path,
-    cfg: &Config,
-    target: &ResolvedTarget,
-    tasks: TaskCounts,
-) -> ProjectCheckResult {
-    let entry = &target.entry;
-    let wt_name = target.worktree_name.as_deref();
-    let existing_wt = load_view_for(root, entry, wt_name);
-    let git_res = inspect_git(&target.inspect_path, &cfg.git);
-    let (git, error) = match git_res {
-        Ok(g) => (Some(g), None),
-        Err(e) => (None, Some(e)),
-    };
-
-    // If a linked worktree has no own snapshot yet, inherit Fresh when its HEAD + dirty_hash
-    // match the main worktree's recorded observation.
-    let (effective_doc, freshness, stale_reason) = if let Some(doc) = existing_wt {
-        let (f, r) = compute_freshness(Some(&doc.meta), git.as_ref());
-        (Some(doc), f, r)
-    } else if wt_name.is_some() {
-        if let Some(main_doc) = load_view(root, entry) {
-            let (f, r) = compute_freshness(Some(&main_doc.meta), git.as_ref());
-            if f == Freshness::Fresh {
-                (Some(main_doc), f, r)
-            } else {
-                let (uf, ur) = compute_freshness(None, git.as_ref());
-                (None, uf, ur)
-            }
-        } else {
-            let (uf, ur) = compute_freshness(None, git.as_ref());
-            (None, uf, ur)
-        }
-    } else {
-        let (uf, ur) = compute_freshness(None, git.as_ref());
-        (None, uf, ur)
-    };
-
-    let mut meta = effective_doc
-        .as_ref()
-        .map(|d| d.meta.clone())
-        .unwrap_or_else(|| ViewMeta {
-            project: entry.name.clone(),
-            path: target.inspect_path.to_string_lossy().to_string(),
-            ..Default::default()
-        });
-
-    let changes = if freshness == Freshness::Stale {
-        inspect_changes(&target.inspect_path, meta.observed_head.as_deref(), &cfg.git).ok()
-    } else {
-        None
-    };
-
-    meta.freshness = freshness.as_str().to_string();
-    meta.last_scanned_at = Some(now_rfc3339_utc());
-
-    ProjectCheckResult {
-        entry: entry.clone(),
-        worktree: target.worktree_name.clone(),
-        freshness,
-        stale_reason,
-        meta,
-        git,
-        code: None,
-        changes,
-        open_tasks: tasks.open,
-        claimed_tasks: tasks.claimed,
-        error,
-    }
-}
-
-#[cfg(test)]
-fn check_single_project(
-    root: &Path,
-    cfg: &Config,
-    entry: &ProjectEntry,
-    tasks: TaskCounts,
-) -> ProjectCheckResult {
-    let target = ResolvedTarget {
-        entry: entry.clone(),
-        inspect_path: entry.path.clone(),
-        worktree_name: None,
-    };
-    check_single_target(root, cfg, &target, tasks)
-}
-
-fn check_targets_parallel(
-    root: &Path,
-    cfg: &Config,
-    targets: &[ResolvedTarget],
-    task_counts: &BTreeMap<String, TaskCounts>,
-) -> Vec<ProjectCheckResult> {
-    let concurrency = cfg.runtime.max_concurrency.max(1);
-    let mut results = Vec::with_capacity(targets.len());
-    for chunk in targets.chunks(concurrency) {
-        thread::scope(|s| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|target| {
-                    let counts = task_counts
-                        .get(&target.entry.name)
-                        .copied()
-                        .unwrap_or_default();
-                    s.spawn(move || check_single_target(root, cfg, target, counts))
-                })
-                .collect();
-            for handle in handles {
-                if let Ok(res) = handle.join() {
-                    results.push(res);
-                }
-            }
-        });
-    }
-    results
-}
-
-fn cmd_check(
-    opts: &GlobalOpts,
-    cfg: &Config,
-    args: &[String],
-    restricted: bool,
-) -> Result<(), String> {
-    if args.len() > 1 {
-        return Err(format!("unexpected argument '{}'", args[1]));
-    }
-    let project = args.first().map(|s| s.as_str());
-    if project.is_some() && opts.all_projects {
-        return Err("cannot combine <project> with -A/--all-projects".to_string());
-    }
-    if restricted {
-        enforce_restricted_repo_target(&opts.root, project, "check")?;
-    }
-
-    let entries_to_targets = |entries: Vec<ProjectEntry>| -> Vec<ResolvedTarget> {
-        entries
-            .into_iter()
-            .map(|entry| {
-                let inspect_path = entry.path.clone();
-                ResolvedTarget {
-                    entry,
-                    inspect_path,
-                    worktree_name: None,
-                }
-            })
-            .collect()
-    };
-
-    let (targets, single_mode) = match project {
-        Some(".") => (vec![resolve_target_from_cwd(&opts.root)?], true),
-        Some(name) => {
-            let entry = find_project(&opts.root, name)?;
-            let inspect_path = entry.path.clone();
-            (
-                vec![ResolvedTarget {
-                    entry,
-                    inspect_path,
-                    worktree_name: None,
-                }],
-                true,
-            )
-        }
-        None if opts.all_projects => (entries_to_targets(load_registry(&opts.root)?), false),
-        None => {
-            let target = try_resolve_target_from_cwd(&opts.root)?.ok_or_else(|| {
-                "not inside a target git repository; pass <project> or -A/--all-projects"
-                    .to_string()
-            })?;
-            (vec![target], true)
-        }
-    };
-    let total_projects = targets.len();
-    let task_items = load_tasks(&opts.root)?;
-    let task_counts = counts_by_project(&task_items);
-
-    let all_results = check_targets_parallel(&opts.root, cfg, &targets, &task_counts);
-    let show_all = single_mode || opts.all;
-    let fresh_skipped = if show_all {
-        0
-    } else {
-        all_results.iter().filter(|r| !r.needs_attention()).count()
-    };
-    let displayed: Vec<ProjectCheckResult> = if show_all {
-        all_results
-    } else {
-        all_results
-            .into_iter()
-            .filter(|r| r.needs_attention())
-            .collect()
-    };
-    let global_tasks = task_counts.get("global").copied().unwrap_or_default();
-
-    if opts.json {
-        let mut fields = vec![
-            ("checked_at", JsonValue::Str(now_rfc3339_utc())),
-            (
-                "scope",
-                JsonValue::Str(if single_mode { "project" } else { "all" }.to_string()),
-            ),
-            ("total_projects", JsonValue::Uint(total_projects as u64)),
-            ("fresh_skipped", JsonValue::Uint(fresh_skipped as u64)),
-        ];
-        if !single_mode {
-            fields.push((
-                "global_open_tasks",
-                JsonValue::Uint(global_tasks.open as u64),
-            ));
-            fields.push((
-                "global_claimed_tasks",
-                JsonValue::Uint(global_tasks.claimed as u64),
-            ));
-        }
-        fields.push((
-            "projects",
-            JsonValue::Array(displayed.iter().map(|r| r.to_json()).collect()),
-        ));
-        let obj = JsonValue::obj(fields);
-        println!("{}", obj.to_pretty_string());
-        return Ok(());
-    }
-
-    if total_projects == 0 {
-        println!("No projects registered.");
-        if !single_mode && (global_tasks.open > 0 || global_tasks.claimed > 0) {
-            println!(
-                "Global tasks: {} open, {} claimed.",
-                global_tasks.open, global_tasks.claimed
-            );
-        }
-        return Ok(());
-    }
-    if displayed.is_empty() {
-        println!(
-            "All {total_projects} project(s) are fresh with no active tasks (use --all to list them)."
-        );
-        if !single_mode && (global_tasks.open > 0 || global_tasks.claimed > 0) {
-            println!(
-                "Global tasks: {} open, {} claimed.",
-                global_tasks.open, global_tasks.claimed
-            );
-        }
-        return Ok(());
-    }
-    if fresh_skipped > 0 {
-        println!(
-            "_Showing {} project(s) needing attention ({fresh_skipped} fresh skipped; use --all for all)._\n",
-            displayed.len()
-        );
-    }
-    if !single_mode && (global_tasks.open > 0 || global_tasks.claimed > 0) {
-        println!(
-            "_Global tasks: {} open, {} claimed._\n",
-            global_tasks.open, global_tasks.claimed
-        );
-    }
-
-    for r in &displayed {
-        let reason_str = r
-            .stale_reason
-            .map(|rs| format!(" [{}]", rs.as_str()))
-            .unwrap_or_default();
-        let hint = if r.needs_code_read() {
-            " (needs code read)"
-        } else if r.open_tasks > 0 || r.claimed_tasks > 0 {
-            " (skip code re-read; tasks active)"
-        } else {
-            " (skip code re-read)"
-        };
-        let wt_str = r
-            .worktree
-            .as_deref()
-            .map(|w| format!(" (worktree `{w}`)"))
-            .unwrap_or_default();
-        println!(
-            "### `{}`{wt_str} — `{}`{reason_str}{hint}",
-            r.entry.name,
-            r.freshness.as_str()
-        );
-        if let Some(g) = &r.git {
-            println!(
-                "- Git: `{}` (`{}`), {} (snapshot `{}`)",
-                g.branch,
-                g.short_head(),
-                if g.is_clean() {
-                    "clean".to_string()
-                } else {
-                    format!("dirty ({} files)", g.dirty_files.len())
-                },
-                g.snapshot_id
-            );
-            if single_mode && !g.dirty_files.is_empty() {
-                let limit = cfg.git.dirty_files_display_limit;
-                for f in g.dirty_files.iter().take(limit) {
-                    println!("  - `[{}]` `{}`", f.status, f.path);
-                }
-                if g.dirty_files.len() > limit {
-                    println!("  - ... and {} more", g.dirty_files.len() - limit);
-                }
-            }
-        } else if let Some(err) = &r.error {
-            println!("- Error: {err}");
-        }
-        if r.open_tasks > 0 || r.claimed_tasks > 0 {
-            println!(
-                "- Tasks: {} open, {} claimed",
-                r.open_tasks, r.claimed_tasks
-            );
-        }
-        if let Some(ch) = &r.changes {
-            println!(
-                "- Changes: {} commits, {} committed files, {} dirty files",
-                ch.commits_since.len(),
-                ch.committed_files.len(),
-                ch.dirty_files.len()
-            );
-            if single_mode {
-                for c in &ch.commits_since {
-                    println!(
-                        "  - commit `{}` {}",
-                        c.sha.chars().take(7).collect::<String>(),
-                        c.subject
-                    );
-                }
-            }
-        }
-        println!();
-    }
-    Ok(())
-}
-
-fn cmd_record(
-    opts: &GlobalOpts,
-    cfg: &Config,
-    args: &[String],
-    restricted: bool,
-) -> Result<(), String> {
-    let mut name: Option<String> = None;
-    let mut expected_snapshot: Option<String> = None;
-    let mut idx = 0;
-    while idx < args.len() {
-        match args[idx].as_str() {
-            "--if" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --if".to_string())?;
-                expected_snapshot = Some(val.clone());
-            }
-            other => {
-                if name.is_none() {
-                    name = Some(other.to_string());
-                } else {
-                    return Err(format!("unexpected argument '{other}'"));
-                }
-            }
-        }
-        idx += 1;
-    }
-    if restricted {
-        enforce_restricted_repo_target(&opts.root, name.as_deref(), "record")?;
-    }
-
-    let target = resolve_target_or_cwd(&opts.root, name.as_deref())?;
-    let entry = target.entry;
-    let wt_name = target.worktree_name.as_deref();
-    let git = inspect_git(&target.inspect_path, &cfg.git)?;
-    if let Some(expected) = &expected_snapshot {
-        if git.snapshot_id != *expected {
-            return Err(format!(
-                "snapshot mismatch for '{}': expected '{}', current is '{}' (repository changed since check; re-run `gtd check {}`)",
-                entry.name, expected, git.snapshot_id, entry.name
-            ));
-        }
-    }
-    let code = inspect_code(&target.inspect_path, &cfg.code).ok();
-    let existing = load_view_for(&opts.root, &entry, wt_name);
-
-    let now = now_rfc3339_utc();
-    let mut meta = existing
-        .as_ref()
-        .map(|d| d.meta.clone())
-        .unwrap_or_else(|| ViewMeta {
-            project: entry.name.clone(),
-            path: target.inspect_path.to_string_lossy().to_string(),
-            ..Default::default()
-        });
-
-    meta.project = entry.name.clone();
-    meta.path = target.inspect_path.to_string_lossy().to_string();
-    meta.freshness = Freshness::Fresh.as_str().to_string();
-    meta.observed_at = Some(now.clone());
-    meta.observed_branch = Some(git.branch.clone());
-    meta.observed_head = Some(git.head.clone());
-    meta.observed_dirty_hash = Some(git.dirty_hash.clone());
-    meta.last_scanned_at = Some(now.clone());
-
-    let body = existing
-        .map(|d| d.agent_body)
-        .unwrap_or_else(default_agent_body);
-    let auto_block = render_auto_block(Some(&git), code.as_ref(), None);
-    let _written = write_view_for(&opts.root, &entry, wt_name, &meta, &auto_block, &body)?;
-
-    if opts.json {
-        println!(
-            "{}",
-            JsonValue::obj(vec![
-                ("project", JsonValue::Str(entry.name)),
-                ("worktree", JsonValue::opt_str(wt_name)),
-                ("freshness", JsonValue::Str("fresh".to_string())),
-                ("snapshot_id", JsonValue::Str(git.snapshot_id)),
-                ("observed_at", JsonValue::Str(now)),
-                ("observed_head", JsonValue::Str(git.head)),
-                ("observed_dirty_hash", JsonValue::Str(git.dirty_hash)),
-            ])
-            .to_pretty_string()
-        );
-    } else {
-        let wt_str = wt_name
-            .map(|w| format!(" (worktree `{w}`)"))
-            .unwrap_or_default();
-        println!(
-            "Recorded observation for `{}`{wt_str} at `{}` (head `{}`, snapshot `{}`).",
-            entry.name,
-            now,
-            git.short_head(),
-            git.snapshot_id
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod integration_tests {
     use super::*;
-    use crate::view::StaleReason;
     use std::fs;
     use std::process::Command;
 
     #[test]
-    fn test_end_to_end_freshness_and_tasks() {
+    fn test_end_to_end_tasks() {
         let base = env::temp_dir().join(format!("gtd_e2e_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let gtd_root = base.join("gtd_ws");
@@ -2346,7 +1827,7 @@ mod integration_tests {
         assert!(gtd_root.join("projects.toml").exists());
         let cfg_file = gtd_root.join("config.toml");
         let custom_cfg =
-            "# custom\n[runtime]\nmax_concurrency = 3\n\n[policy]\nrestrict_non_tty = false\n";
+            "# custom\n[runtime]\nmax_attachment_bytes = 3000\n\n[policy]\nrestrict_non_tty = false\n";
         fs::write(&cfg_file, custom_cfg).unwrap();
         run(vec![
             "--root".into(),
@@ -2374,8 +1855,8 @@ mod integration_tests {
         .unwrap();
 
         let cfg = Config::load(&gtd_root).unwrap();
-        assert_eq!(cfg.runtime.max_concurrency, 3);
-        let entry = find_project(&gtd_root, "sample_repo").unwrap();
+        assert_eq!(cfg.runtime.max_attachment_bytes, 3000);
+        assert!(find_project(&gtd_root, "sample_repo").is_ok());
         assert!(find_project(&gtd_root, "sub_repo").is_ok());
 
         // 2a. `gtd init` on a non-git directory initializes git and registers it; name conflict requires --name
@@ -2424,92 +1905,6 @@ mod integration_tests {
             .unwrap()
             .is_none());
 
-        let res1 = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res1.freshness, Freshness::Unobserved);
-        assert_eq!(
-            inspect_code(&repo_dir, &cfg.code)
-                .unwrap()
-                .marker_count("TODO"),
-            1
-        );
-
-        // 3. Record observation -> fresh
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "record".into(),
-            "sample_repo".into(),
-        ])
-        .unwrap();
-        let res2 = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res2.freshness, Freshness::Fresh);
-
-        // 4. Dirty edit -> stale
-        fs::write(repo_dir.join("README.md"), "# Sample\n// TODO: edited\n").unwrap();
-        let res3 = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res3.freshness, Freshness::Stale);
-        assert_eq!(res3.stale_reason, Some(StaleReason::DirtyChanged));
-
-        // 5. Partial staging change (index blob changes while worktree bytes & MM status stay identical) -> stale
-        fs::write(repo_dir.join("README.md"), "# Sample\nline-a-v1\nline-b\n").unwrap();
-        git_in(&repo_dir, &["add", "README.md"]);
-        fs::write(
-            repo_dir.join("README.md"),
-            "# Sample\nline-a-v1\nline-b-worktree\n",
-        )
-        .unwrap();
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "record".into(),
-            "sample_repo".into(),
-        ])
-        .unwrap();
-        let res5a = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res5a.freshness, Freshness::Fresh);
-
-        fs::write(repo_dir.join("README.md"), "# Sample\nline-a-v2\nline-b\n").unwrap();
-        git_in(&repo_dir, &["add", "README.md"]);
-        fs::write(
-            repo_dir.join("README.md"),
-            "# Sample\nline-a-v1\nline-b-worktree\n",
-        )
-        .unwrap();
-        let res5b = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res5b.freshness, Freshness::Stale);
-        assert_eq!(res5b.stale_reason, Some(StaleReason::DirtyChanged));
-
-        // 6. Race-free record with --if <snapshot>
-        let old_snap = res5a.git.as_ref().unwrap().snapshot_id.clone();
-        let cur_snap = res5b.git.as_ref().unwrap().snapshot_id.clone();
-        assert_ne!(old_snap, cur_snap);
-        assert!(run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "record".into(),
-            "sample_repo".into(),
-            "--if".into(),
-            old_snap,
-        ])
-        .is_err());
-        assert_eq!(
-            check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default()).freshness,
-            Freshness::Stale
-        );
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "record".into(),
-            "sample_repo".into(),
-            "--if".into(),
-            cur_snap,
-        ])
-        .unwrap();
-        let res6 = check_single_project(&gtd_root, &cfg, &entry, TaskCounts::default());
-        assert_eq!(res6.freshness, Freshness::Fresh);
-        assert!(!res6.needs_code_read());
-        assert!(!res6.needs_attention());
-
         // 7. Flat task coordination: add, tasks, claim, --release, --force, done
         run(vec![
             "--root".into(),
@@ -2550,19 +1945,6 @@ mod integration_tests {
         ])
         .unwrap();
 
-        let res7 = check_single_project(
-            &gtd_root,
-            &cfg,
-            &entry,
-            TaskCounts {
-                open: 2,
-                claimed: 0,
-            },
-        );
-        assert_eq!(res7.freshness, Freshness::Fresh);
-        assert!(!res7.needs_code_read());
-        assert!(res7.needs_attention());
-
         // Minimum TTL < 1m is rejected
         assert!(run(vec![
             "--root".into(),
@@ -2585,7 +1967,10 @@ mod integration_tests {
             "codex".into(),
         ])
         .unwrap();
-        let tok1 = get_task(&gtd_root, &tid1, None).unwrap().claim_token.unwrap();
+        let tok1 = get_task(&gtd_root, &tid1, None)
+            .unwrap()
+            .claim_token
+            .unwrap();
         assert!(run(vec![
             "--root".into(),
             root_str.clone(),
@@ -2609,7 +1994,10 @@ mod integration_tests {
             "30m".into(),
         ])
         .unwrap();
-        let tok2 = get_task(&gtd_root, &tid1, None).unwrap().claim_token.unwrap();
+        let tok2 = get_task(&gtd_root, &tid1, None)
+            .unwrap()
+            .claim_token
+            .unwrap();
         assert_ne!(tok1, tok2);
         // Release requires current token
         assert!(run(vec![
@@ -2642,7 +2030,10 @@ mod integration_tests {
             "claude".into(),
         ])
         .unwrap();
-        let tok3 = get_task(&gtd_root, &tid1, None).unwrap().claim_token.unwrap();
+        let tok3 = get_task(&gtd_root, &tid1, None)
+            .unwrap()
+            .claim_token
+            .unwrap();
         // Close requires current token when actively claimed
         assert!(run(vec![
             "--root".into(),
@@ -2754,27 +2145,13 @@ mod integration_tests {
                 "sub_repo".into(),
             ])
             .is_err());
-            assert!(run(vec![
-                "--root".into(),
-                root_str.clone(),
-                "check".into(),
-                "sub_repo".into(),
-            ])
-            .is_err());
-            assert!(run(vec![
-                "--root".into(),
-                root_str.clone(),
-                "record".into(),
-                "sub_repo".into(),
-            ])
-            .is_err());
         }
 
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn test_git_worktree_shared_project_and_isolated_snapshots() {
+    fn test_git_worktree_shared_project() {
         let base = env::temp_dir().join(format!("gtd_wt_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let gtd_root = base.join("gtd_ws");
@@ -2807,20 +2184,10 @@ mod integration_tests {
         ])
         .unwrap();
 
-        // Register and record main worktree -> Fresh
-        let main_target = ensure_target_for_dir(&gtd_root, &main_repo)
+        let main_target = ensure_project_for_dir(&gtd_root, &main_repo)
             .unwrap()
             .unwrap();
-        assert_eq!(main_target.entry.name, "my_app");
-        assert!(main_target.worktree_name.is_none());
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "record".into(),
-            "my_app".into(),
-        ])
-        .unwrap();
-
+        assert_eq!(main_target.name, "my_app");
         // Create linked worktree from main
         git_in(
             &main_repo,
@@ -2834,63 +2201,16 @@ mod integration_tests {
         );
 
         // Linked worktree resolves to the SAME logical project `my_app`, without registering a second project
-        let wt_target = ensure_target_for_dir(&gtd_root, &wt_repo).unwrap().unwrap();
-        assert_eq!(wt_target.entry.name, "my_app");
-        assert_eq!(wt_target.worktree_name.as_deref(), Some("my_app_feat"));
+        let wt_target = ensure_project_for_dir(&gtd_root, &wt_repo)
+            .unwrap()
+            .unwrap();
+        assert_eq!(wt_target.name, "my_app");
         assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
 
-        // Freshly created worktree with identical HEAD + clean tree inherits Fresh from main
-        let cfg = Config::load(&gtd_root).unwrap();
-        let res_inherit = check_single_target(&gtd_root, &cfg, &wt_target, TaskCounts::default());
-        assert_eq!(res_inherit.freshness, Freshness::Fresh);
-        assert_eq!(res_inherit.worktree.as_deref(), Some("my_app_feat"));
-
-        // Editing inside linked worktree makes ONLY the worktree unobserved/stale; main stays Fresh
-        fs::write(wt_repo.join("README.md"), "# Main\nfeat change\n").unwrap();
-        let res_wt_dirty = check_single_target(&gtd_root, &cfg, &wt_target, TaskCounts::default());
-        assert_eq!(res_wt_dirty.freshness, Freshness::Unobserved);
-        let res_main_clean =
-            check_single_target(&gtd_root, &cfg, &main_target, TaskCounts::default());
-        assert_eq!(res_main_clean.freshness, Freshness::Fresh);
-
-        // Recording the linked worktree writes an isolated view without disturbing main
-        let wt_git = inspect_git(&wt_target.inspect_path, &cfg.git).unwrap();
-        let wt_meta = ViewMeta {
-            project: wt_target.entry.name.clone(),
-            path: wt_target.inspect_path.to_string_lossy().to_string(),
-            freshness: Freshness::Fresh.as_str().to_string(),
-            observed_at: Some(now_rfc3339_utc()),
-            observed_branch: Some(wt_git.branch.clone()),
-            observed_head: Some(wt_git.head.clone()),
-            observed_dirty_hash: Some(wt_git.dirty_hash.clone()),
-            last_scanned_at: Some(now_rfc3339_utc()),
-        };
-        let auto_block = render_auto_block(Some(&wt_git), None, None);
-        write_view_for(
-            &gtd_root,
-            &wt_target.entry,
-            wt_target.worktree_name.as_deref(),
-            &wt_meta,
-            &auto_block,
-            &default_agent_body(),
-        )
-        .unwrap();
-        assert_eq!(
-            check_single_target(&gtd_root, &cfg, &wt_target, TaskCounts::default()).freshness,
-            Freshness::Fresh
-        );
-        assert_eq!(
-            check_single_target(&gtd_root, &cfg, &main_target, TaskCounts::default()).freshness,
-            Freshness::Fresh
-        );
-
-        // Removing the linked worktree allows `projects prune` to clean up its orphaned view
         git_in(
             &main_repo,
             &["worktree", "remove", "--force", wt_repo.to_str().unwrap()],
         );
-        let pruned_wt = prune_orphan_worktree_views(&gtd_root, false);
-        assert_eq!(pruned_wt, 1);
         assert!(find_project(&gtd_root, "my_app").is_ok());
 
         // Git submodule inside `my_app` automatically attributes to `my_app` without registering a second project
@@ -2915,9 +2235,10 @@ mod integration_tests {
             ],
         );
         let sub_dir = main_repo.join("libs").join("submod");
-        let sub_target = ensure_target_for_dir(&gtd_root, &sub_dir).unwrap().unwrap();
-        assert_eq!(sub_target.entry.name, "my_app");
-        assert!(sub_target.worktree_name.is_none());
+        let sub_target = ensure_project_for_dir(&gtd_root, &sub_dir)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_target.name, "my_app");
         assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&base);
@@ -3052,10 +2373,7 @@ mod integration_tests {
             classify_error_code("cannot access repo 'b' via 'tasks' from '@a'"),
             "policy_denied"
         );
-        assert_eq!(
-            classify_error_code("task 'abc123' not found"),
-            "not_found"
-        );
+        assert_eq!(classify_error_code("task 'abc123' not found"), "not_found");
 
         let _ = fs::remove_dir_all(&base);
     }

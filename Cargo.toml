@@ -8,7 +8,7 @@ readme = "README.md"
 repository = "https://github.com/uuirs/gtd"
 keywords = ["gtd", "agent", "git", "cli", "productivity"]
 categories = ["command-line-utilities", "development-tools"]
-# Strict allowlist: never bundle local workspace data (projects.toml, views/, TASKS.md)
+# Strict allowlist: never bundle local workspace data (projects.toml, TASKS.md)
 include = [
     "Cargo.toml",
     "LICENSE",

@@ -128,31 +128,6 @@ pub fn format_duration_short(secs: i64) -> String {
     format!("{secs}s")
 }
 
-pub fn format_relative(unix_secs: i64, now_secs: i64) -> String {
-    let diff = now_secs - unix_secs;
-    if diff < 0 {
-        return "in the future".to_string();
-    }
-    if diff < 60 {
-        return format!("{diff}s ago");
-    }
-    if diff < 3_600 {
-        return format!("{}m ago", diff / 60);
-    }
-    if diff < 86_400 {
-        return format!("{}h ago", diff / 3_600);
-    }
-    let days = diff / 86_400;
-    if days < 30 {
-        return format!("{days}d ago");
-    }
-    let months = days / 30;
-    if months < 12 {
-        return format!("{months}mo ago");
-    }
-    format!("{}y ago", days / 365)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,12 +155,5 @@ mod tests {
         assert!(parse_duration_secs("abc").is_err());
         assert_eq!(format_duration_short(1800), "30m");
         assert_eq!(format_duration_short(5400), "1h30m");
-    }
-
-    #[test]
-    fn test_relative() {
-        assert_eq!(format_relative(100, 145), "45s ago");
-        assert_eq!(format_relative(0, 7200), "2h ago");
-        assert_eq!(format_relative(0, 86_400 * 5), "5d ago");
     }
 }

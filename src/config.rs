@@ -4,37 +4,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_CONFIG_TOML: &str = r#"# GTD configuration (all sections and fields are optional; omit to use defaults).
 
 [runtime]
-max_concurrency = 2
 max_attachment_bytes = 20971520
-
-[scan]
-max_depth = 5
-skip_hidden = true
-follow_symlinks = false
-prune_at_git = false
-skip_dirs = [
-  "node_modules",
-  "target",
-  "vendor",
-  "Library",
-  "Applications",
-  "Pods",
-  "DerivedData",
-  "__pycache__",
-]
-
-[git]
-max_hash_file_bytes = 2097152
-recent_commits = 5
-changes_commits_limit = 50
-dirty_files_display_limit = 30
-
-[code]
-max_files = 50000
-max_file_bytes = 524288
-binary_sniff_bytes = 8000
-top_extensions = 10
-markers = ["TODO", "FIXME", "HACK"]
 
 [policy]
 # Restrict non-interactive (non-TTY, e.g. Agent GUI/CLI) invocations to single-repo worker mode
@@ -47,91 +17,13 @@ admin_repos = []
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeConfig {
-    pub max_concurrency: usize,
     pub max_attachment_bytes: u64,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            max_concurrency: 2,
             max_attachment_bytes: 20 * 1024 * 1024,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScanConfig {
-    pub max_depth: usize,
-    pub skip_hidden: bool,
-    pub follow_symlinks: bool,
-    pub prune_at_git: bool,
-    pub skip_dirs: Vec<String>,
-}
-
-impl Default for ScanConfig {
-    fn default() -> Self {
-        Self {
-            max_depth: 5,
-            skip_hidden: true,
-            follow_symlinks: false,
-            prune_at_git: false,
-            skip_dirs: vec![
-                "node_modules",
-                "target",
-                "vendor",
-                "Library",
-                "Applications",
-                "Pods",
-                "DerivedData",
-                "__pycache__",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitConfig {
-    pub max_hash_file_bytes: u64,
-    pub recent_commits: usize,
-    pub changes_commits_limit: usize,
-    pub dirty_files_display_limit: usize,
-}
-
-impl Default for GitConfig {
-    fn default() -> Self {
-        Self {
-            max_hash_file_bytes: 2 * 1024 * 1024,
-            recent_commits: 5,
-            changes_commits_limit: 50,
-            dirty_files_display_limit: 30,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodeConfig {
-    pub max_files: usize,
-    pub max_file_bytes: u64,
-    pub binary_sniff_bytes: usize,
-    pub top_extensions: usize,
-    pub markers: Vec<String>,
-}
-
-impl Default for CodeConfig {
-    fn default() -> Self {
-        Self {
-            max_files: 50_000,
-            max_file_bytes: 512 * 1024,
-            binary_sniff_bytes: 8000,
-            top_extensions: 10,
-            markers: vec!["TODO", "FIXME", "HACK"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
         }
     }
 }
@@ -156,9 +48,6 @@ impl Default for PolicyConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub runtime: RuntimeConfig,
-    pub scan: ScanConfig,
-    pub git: GitConfig,
-    pub code: CodeConfig,
     pub policy: PolicyConfig,
 }
 
@@ -215,7 +104,7 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
         let key = k.trim();
         let mut val = v.trim().to_string();
 
-        // Accumulate multi-line arrays like `skip_dirs = [\n  "a",\n]`
+        // Accumulate multi-line arrays like `admin_repos = [\n  "a",\n]`
         if val.starts_with('[') && !has_closing_bracket(&val) {
             while idx < lines.len() {
                 let next_part = strip_comment(lines[idx]).trim();
@@ -235,37 +124,8 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
         }
 
         match (section.as_str(), key) {
-            ("runtime", "max_concurrency") => {
-                let n = parse_usize(&val, line_no)?;
-                cfg.runtime.max_concurrency = n.max(1);
-            }
             ("runtime", "max_attachment_bytes") => {
                 cfg.runtime.max_attachment_bytes = parse_u64(&val, line_no)?;
-            }
-            ("scan", "max_depth") => cfg.scan.max_depth = parse_usize(&val, line_no)?,
-            ("scan", "skip_hidden") => cfg.scan.skip_hidden = parse_bool(&val, line_no)?,
-            ("scan", "follow_symlinks") => cfg.scan.follow_symlinks = parse_bool(&val, line_no)?,
-            ("scan", "prune_at_git") => cfg.scan.prune_at_git = parse_bool(&val, line_no)?,
-            ("scan", "skip_dirs") => cfg.scan.skip_dirs = parse_string_array(&val, line_no)?,
-            ("git", "max_hash_file_bytes") => {
-                cfg.git.max_hash_file_bytes = parse_u64(&val, line_no)?
-            }
-            ("git", "recent_commits") => cfg.git.recent_commits = parse_usize(&val, line_no)?,
-            ("git", "changes_commits_limit") => {
-                cfg.git.changes_commits_limit = parse_usize(&val, line_no)?
-            }
-            ("git", "dirty_files_display_limit") => {
-                cfg.git.dirty_files_display_limit = parse_usize(&val, line_no)?
-            }
-            ("code", "max_files") => cfg.code.max_files = parse_usize(&val, line_no)?,
-            ("code", "max_file_bytes") => cfg.code.max_file_bytes = parse_u64(&val, line_no)?,
-            ("code", "binary_sniff_bytes") => {
-                cfg.code.binary_sniff_bytes = parse_usize(&val, line_no)?
-            }
-            ("code", "top_extensions") => cfg.code.top_extensions = parse_usize(&val, line_no)?,
-            ("code", "markers") => {
-                let markers = parse_string_array(&val, line_no)?;
-                cfg.code.markers = markers.into_iter().filter(|m| !m.is_empty()).collect();
             }
             ("policy", "restrict_non_tty") => {
                 cfg.policy.restrict_non_tty = parse_bool(&val, line_no)?;
@@ -334,13 +194,6 @@ fn parse_bool(val: &str, line_no: usize) -> Result<bool, String> {
         "false" => Ok(false),
         _ => Err(format!("expected boolean on line {line_no}: {val}")),
     }
-}
-
-fn parse_usize(val: &str, line_no: usize) -> Result<usize, String> {
-    let cleaned: String = val.chars().filter(|&c| c != '_').collect();
-    cleaned
-        .parse::<usize>()
-        .map_err(|_| format!("expected non-negative integer on line {line_no}: {val}"))
 }
 
 fn parse_u64(val: &str, line_no: usize) -> Result<u64, String> {
@@ -434,27 +287,17 @@ mod tests {
     fn test_partial_override_and_multiline_array() {
         let raw = r#"
 [runtime]
-max_concurrency = 4
+max_attachment_bytes = 4_096
 
-[scan]
-prune_at_git = true
-follow_symlinks = true
-skip_dirs = [
+[policy]
+admin_repos = [
   "dist", # inline comment
   "build",
 ]
 
-[code]
-binary_sniff_bytes = 4_096
-markers = ["TODO", "NOTE"]
 "#;
         let cfg = parse_config_toml(raw).unwrap();
-        assert_eq!(cfg.runtime.max_concurrency, 4);
-        assert!(cfg.scan.prune_at_git);
-        assert!(cfg.scan.follow_symlinks);
-        assert_eq!(cfg.scan.skip_dirs, vec!["dist", "build"]);
-        assert_eq!(cfg.scan.max_depth, 5); // untouched default
-        assert_eq!(cfg.code.binary_sniff_bytes, 4096);
-        assert_eq!(cfg.code.markers, vec!["TODO", "NOTE"]);
+        assert_eq!(cfg.runtime.max_attachment_bytes, 4096);
+        assert_eq!(cfg.policy.admin_repos, ["dist", "build"]);
     }
 }

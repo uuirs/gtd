@@ -482,7 +482,7 @@ pub fn run(opts: &GlobalOpts, cmd: &str, args: &[String], restricted: bool) -> R
             );
         }
         if fresh {
-            let next = "Open a new independent session in this same directory and run gtd resume (or enter $gtd in Codex). Keep this session open.";
+            let next = "Open a new independent session in this same directory and run gtd resume. Keep this session open.";
             if !opts.json {
                 println!("{next}");
             }

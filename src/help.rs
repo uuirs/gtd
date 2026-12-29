@@ -28,12 +28,6 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         });
     };
     add(
-        "install-skill codex [--force]",
-        "Install the bundled Codex skill.",
-        "Use --force to replace differing skill files.",
-        "install-skill codex",
-    );
-    add(
         "resume [-p <repo>] [--limit N] [--since YYYY-MM-DD] [--handoffs-only]",
         "Read recent handoffs and outstanding tasks (default command).",
         RESUME_OPTIONS,
@@ -153,7 +147,7 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
         r#"
 {RESUME_OPTIONS}
 
-SESSION HANDOFF FOR AGENTS (no skill or task required):
+SESSION HANDOFF FOR AGENTS:
   When the user requests a handoff, use the current repo by default.
   For a named repo, add -p <repo> to BOTH commands. Never fall back on error.
   1. Read recent entries with `gtd resume --handoffs-only --limit 5 --json`. Stop if the read fails.
@@ -169,14 +163,14 @@ SESSION HANDOFF FOR AGENTS (no skill or task required):
      atomically without Git. Report appended=true (saved) or appended=false (already recorded today).
      Never initialize or push the workspace Git repo.
 
-FRESH SESSION FOR AGENTS ($gtd fresh):
+FRESH SESSION FOR AGENTS:
   gtd fresh <text> or --stdin saves in the current project and prints next steps.
   Only the host can create a session.
   1. Only on explicit request, perform the current project handoff above.
      Continue if saved, already recorded or no update was needed. Stop on errors.
   2. Open one independent session in the same project and working directory.
      Keep this session open. Never fork or copy chat history.
-  3. Send only `$gtd` if the skill is installed. Otherwise send this prompt:
+  3. Send this prompt:
      Run `gtd resume --json`.
      Summarize decisions, reasons, anchor drift and open tasks without making changes.
   If the host cannot open a session, give the user the prompt to run manually."#

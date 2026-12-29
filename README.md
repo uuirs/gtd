@@ -96,43 +96,17 @@ By default, registration requires an existing Git working tree. On detection fai
 
 Initializing the GTD storage directory itself requires no Git installation. GTD never runs `git init`.
 
-## Codex skill
+## Fresh session
 
-Run `gtd install-skill codex` once as your user, from any directory. The binary includes [the skill](skills/gtd/SKILL.md) and its invocation policy. Installation writes to `~/.agents/skills/gtd`. Restart Codex if the skill does not appear. Keep `gtd` on PATH.
-
-Use these prompts in Codex. Unqualified project requests use the current project.
-
-| Prompt | Behavior |
-| --- | --- |
-| `$gtd resume` or `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
-| `$gtd help` | Show all prompts and their read or write behavior without accessing project data. |
-| `$gtd repos` | List registered aliases and active task counts. |
-| `$gtd -p <repo>` | Summarize the named project’s five latest handoff entries without querying tasks. |
-| `$gtd next` | Recommend an available task without starting it. |
-| `$gtd status` | Summarize progress including closed tasks and blockers. |
-| `$gtd handoff` | Compare the current session with recent entries and append new information using `gtd handoff --stdin`. Skip empty updates. |
-| `$gtd handoff -p <repo>` | Append only session updates relevant to the named project. |
-| `$gtd fresh` | Perform a current-project handoff, then start an independent session with `$gtd`. |
-
-Both handoff prompts and `$gtd fresh` can write entries. Ask for a preview to review it first. Resume never registers projects. See [daily handoffs](#daily-handoffs) for workspace setup.
-
-After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
-
-For example, `$gtd -p api` reads recent entries and `$gtd handoff -p api` records a session update. Use an alias from `$gtd repos`.
-
-### Fresh session
-
-Ask the agent to run `$gtd fresh` to start over in the same project without copying chat history. The original conversation stays open. A duplicate or an empty update still allows a fresh start. A failed handoff stops the workflow.
-
-The host creates the session. The shell command `gtd fresh "summary"` (or `gtd fresh --stdin`) saves a current-project entry and returns manual steps after success or a duplicate. Without input it shows usage. It never opens a session itself. Agents without the skill can follow `gtd --help` for a read-only recovery prompt. If session creation is unavailable, open a new conversation in the same directory and use that prompt or `$gtd`.
+`gtd fresh "summary"` or `gtd fresh --stdin` saves a current-project handoff and prints manual steps. Open a new session in the same directory and run `gtd resume`. The CLI never opens a session itself.
 
 ## Daily handoffs
 
-`gtd` and `gtd resume` read the latest five entries and outstanding tasks. JSON includes `repo`, `days`, `entries` (with structured `anchor` and `since` drift metadata), and `tasks`. Use `gtd resume -p api` or `$gtd resume -p api` for a registered project when task access permits. For comparisons or restricted cross-project reads, use `gtd resume -p api --handoffs-only` to omit tasks.
+`gtd` and `gtd resume` read the latest five entries and outstanding tasks. JSON includes `repo`, `days`, `entries` (with structured `anchor` and `since` drift metadata), and `tasks`. Use `gtd resume -p api` for a registered project when task access permits. For comparisons or restricted cross-project reads, use `gtd resume -p api --handoffs-only` to omit tasks.
 
 Bare `gtd handoff` shows usage without reading stdin. `handoff` is write-only; use `gtd resume` (with `--limit N` and/or `--since YYYY-MM-DD`) for reads.
 
-Agents can follow the session handoff workflow in `gtd --help` without installing a skill. When asked to record a handoff, compare the session against recent entries first (same-day body-hash dedup only prevents identical retries; semantic dedup is the agent's job), then send ONLY new decisions, reasons, evidence (relative paths/symbols/commits), and corrections to `gtd handoff --stdin --json`. Put follow-up actions and remaining work into tasks via `gtd add` instead of handoff. Do not record facts `git` can already answer (push status, commit lists, test counts). Skip empty updates. Entries larger than 2KB emit a warning on stderr (soft limit, not rejected).
+Agents can follow the session handoff workflow in `gtd --help`. When asked to record a handoff, compare the session against recent entries first (same-day body-hash dedup only prevents identical retries; semantic dedup is the agent's job), then send ONLY new decisions, reasons, evidence (relative paths/symbols/commits), and corrections to `gtd handoff --stdin --json`. Put follow-up actions and remaining work into tasks via `gtd add` instead of handoff. Do not record facts `git` can already answer (push status, commit lists, test counts). Skip empty updates. Entries larger than 2KB emit a warning on stderr (soft limit, not rejected).
 
 All modes can list registered aliases with `gtd repos` and read or append one named handoff from any directory. Use an existing alias. Unknown aliases fail without fallback. A bare positional argument is always a message. Task access rules still apply.
 

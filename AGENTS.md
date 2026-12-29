@@ -1,7 +1,7 @@
 # AGENTS.md — Self-Contained Agent Manual
 
 `gtd` is a local-first project and task management CLI for humans and AI agents (**Share work, not context**).
-Any agent without external skills can operate it directly from `gtd --help`.
+Any CLI-capable agent can operate it directly from `gtd --help`.
 When modifying `gtd` itself, preserve the storage and read-only contracts in [the current design contracts](docs/DESIGN.md#current-implementation-contracts).
 
 ## Separation of Concerns
@@ -19,15 +19,9 @@ When modifying `gtd` itself, preserve the storage and read-only contracts in [th
 3. **Repo-first CWD defaults (no silent fallback)**: Inside any target Git repository (including subdirectories, linked worktrees, and submodules), `gtd tasks`, `gtd add`, `gtd forward`, `gtd show`, `gtd progress`, `gtd close` are scoped to the logical repo and auto-register it. The closest explicit directory or logical Git root wins after resolving symlinks. Outside both, commands fail fast (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
 4. **Lock-free task coordination & append-only progress**: Publish tasks via `gtd add` (non-enumerable 6-char hex IDs; supports `--body`/`--stdin` for multi-line details and `--reply`/`--reply-to` to request automatic reply task(s) on close). Transparently forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) via `gtd forward <id> <repo>... [--reply]`. Inspect full task details and progress history with `gtd show <id>`. Log start or incremental progress via `gtd progress <id> [note...|--stdin] [--by <label>]` — appends to `progress/<id>.md` with a read-only code anchor (`HEAD`/branch/dirty) and transitions `[ ]` → `[@]` on first report (subsequent reports append only without rewriting `TASKS.md`). Release back to `[ ]` via `gtd progress <id> --release [note...|--stdin]` (preserving `progress/<id>.md` history). Close directly via `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]` using `[x]it!`-aligned statuses (`[ ]` open, `[@]` in progress, `[x]` done, `[~]` rejected, `[?]` blocked). No lease TTL or claim token is required.
 
-## Optional Codex skill
-
-Use `$gtd help` for usage without accessing project data, `$gtd repos` for discovery and `$gtd -p <repo>` for the named project’s five latest handoff entries only. Use `$gtd handoff -p <repo>` to append a targeted session update when requested.
-
-Use `$gtd resume` or `$gtd` for recent handoffs and outstanding tasks, `$gtd next` for a recommendation or `$gtd status` for progress. These prompts do not change tasks or append entries. An explicit `$gtd handoff` authorizes an incremental session entry unless a preview is requested. Skip empty updates.
-
 ## Fresh session
 
-Only on explicit request (`$gtd fresh`), follow the current-project handoff workflow below. Stop on failure. After success, a duplicate or no material change, open one independent session in this same project and directory with only `$gtd`. Keep the original open and omit chat history. See `gtd --help` for the skill-free prompt and manual fallback.
+Only on explicit request, follow the current-project handoff workflow below. Stop on failure. After success, a duplicate or no material change, open one independent session in this directory and ask it to run `gtd resume --json`. Keep the original open and omit chat history.
 
 ## Session handoff
 
@@ -55,7 +49,6 @@ Global flags (accepted anywhere):
 
 | Command | Purpose |
 | :--- | :--- |
-| `gtd install-skill codex [--force]` | Install the bundled user skill in `~/.agents/skills/gtd`. Use `--force` to replace differing files. |
 | `gtd resume [-p <repo>] [--limit N] [--since YYYY-MM-DD] [--handoffs-only]` | Read five recent entries (with code-anchor drift) and outstanding tasks by default. Bare `gtd` is equivalent. |
 | `gtd fresh <text>` or `gtd fresh --stdin` | Save a current-project handoff and return manual session steps. Only the host opens sessions. |
 | `gtd handoff [-p <repo>] <text>` or `gtd handoff [-p <repo>] --stdin` | Append a local-time entry with an automatic code anchor (auto-commits if workspace is Git) |

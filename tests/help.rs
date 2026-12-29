@@ -23,11 +23,17 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     assert_eq!(add, run(&["help", "add"]));
     assert_eq!(add, run(&["add", "-h"]));
     assert!(add.contains("256") && add.contains("--stdin") && !add.contains("COMMANDS:"));
-    for line in global
+    let commands = global
+        .split_once("COMMANDS:\n")
+        .unwrap()
+        .1
+        .split_once("\nGLOBAL FLAGS:")
+        .unwrap()
+        .0;
+    assert!(commands.contains("  add "));
+    for line in commands
         .lines()
         .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
-        .skip_while(|line| !line.contains("install-skill"))
-        .take_while(|line| !line.trim().starts_with('-'))
     {
         let name = line.split_whitespace().next().unwrap();
         let page = run(&[name, "--help"]);

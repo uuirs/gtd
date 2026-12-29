@@ -109,11 +109,9 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 - **Read** — Default to the latest five entries when neither `--limit` nor `--since` is provided. `--since YYYY-MM-DD` filters to daily files on or after that date. `--limit N` takes the last N entries within the selection. Display oldest first. JSON output includes `repo`, `days` (rendered Markdown pages), `entries` (structured entries with `anchor` and `since`), and (unless `--handoffs-only`) `tasks`.
 - **Concurrency** — A workspace file lock (`.git/gtd-handoff.lock` when Git-backed, `.handoff.lock` otherwise) serializes GTD handoff operations across projects with a ten-second wait limit. Writes use atomic replacement (`atomic_write`). In Git-backed workspaces, GTD refuses pending changes to the daily path and uses a path-limited commit (`git commit --only`) to keep unrelated staged changes out; on ordinary commit failure GTD restores the previous file or removes the new one. If a hook or external process changes it, inspect the workspace before retrying.
 
-### Optional Codex integration
+### Host integration
 
-`gtd install-skill codex` installs embedded instructions and explicit-invocation metadata in the user skill directory independently of project resolution. Codex handles `$gtd help` without project access and maps `$gtd repos` to registry discovery. `$gtd -p <repo>` reads only the named handoff log. `$gtd handoff -p <repo>` targets the same alias for comparison and append. Default context recovery, task recommendations and status remain local. It selects session deltas and recommends work. Rust owns repository scope, task state, deduplication and commits. The integration has no background capture or session hooks.
-
-`gtd fresh` returns manual recovery steps only after an append or duplicate. An explicit `$gtd fresh` sequences current-project handoff and host session creation. A confirmed duplicate or no material change also permits recovery. Failures stop the transition. The new session starts with `$gtd` in the same directory and reconstructs context from GTD without inheriting chat history. CLI help provides equivalent instructions for agents without the skill. Rust has no host dependency.
+Keep command discovery and recovery instructions in the CLI so all hosts share the same behavior. Bundling a host-specific installer duplicated those instructions and required a separate update after CLI upgrades. Hosts can provide their own shortcuts and session controls. `gtd fresh` saves a handoff and prints manual recovery steps.
 
 ## 7. Proposal: Opt-in knowledge handoff between sessions
 

@@ -5,7 +5,6 @@ mod hash;
 mod help;
 mod json;
 mod registry;
-mod skill;
 mod task;
 mod time;
 use std::env;
@@ -237,10 +236,6 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
     if positional.is_empty() {
         positional.push("resume".into());
-    }
-
-    if positional[0] == "install-skill" {
-        return skill::install(&positional[1..], opts.json);
     }
 
     if positional[0] == "init" {

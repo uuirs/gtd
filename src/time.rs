@@ -79,34 +79,6 @@ pub fn parse_rfc3339_utc(s: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
 }
 
-/// Parses a human duration such as `30s`, `15m`, `2h`, `1d`, or plain seconds `600`.
-#[allow(dead_code)]
-pub fn parse_duration_secs(raw: &str) -> Result<i64, String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return Err("duration cannot be empty (expected e.g. 30m, 2h, 90s)".to_string());
-    }
-    let (num_str, mult) = if let Some(n) = s.strip_suffix('s') {
-        (n, 1i64)
-    } else if let Some(n) = s.strip_suffix('m') {
-        (n, 60i64)
-    } else if let Some(n) = s.strip_suffix('h') {
-        (n, 3_600i64)
-    } else if let Some(n) = s.strip_suffix('d') {
-        (n, 86_400i64)
-    } else {
-        (s, 1i64)
-    };
-    let val = num_str
-        .parse::<i64>()
-        .map_err(|_| format!("invalid duration '{raw}' (expected e.g. 30m, 2h, 90s)"))?;
-    if val <= 0 {
-        return Err(format!("duration '{raw}' must be greater than zero"));
-    }
-    val.checked_mul(mult)
-        .ok_or_else(|| format!("duration '{raw}' is too large"))
-}
-
 pub fn format_duration_short(secs: i64) -> String {
     if secs <= 0 {
         return "0s".to_string();
@@ -146,14 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn test_duration_parsing() {
-        assert_eq!(parse_duration_secs("30m").unwrap(), 1800);
-        assert_eq!(parse_duration_secs("2h").unwrap(), 7200);
-        assert_eq!(parse_duration_secs("90s").unwrap(), 90);
-        assert_eq!(parse_duration_secs("1d").unwrap(), 86_400);
-        assert_eq!(parse_duration_secs("45").unwrap(), 45);
-        assert!(parse_duration_secs("0m").is_err());
-        assert!(parse_duration_secs("abc").is_err());
+    fn test_duration_formatting() {
         assert_eq!(format_duration_short(1800), "30m");
         assert_eq!(format_duration_short(5400), "1h30m");
     }

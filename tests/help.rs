@@ -16,9 +16,8 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     };
     let global = run(&["--help"]);
     assert_eq!(global, run(&["help"]));
-    assert!(global
-        .lines()
-        .any(|line| line.trim_start().starts_with("resume ") && line.contains("--handoffs-only")));
+    assert!(global.contains("List active tasks (default)"));
+    assert!(!global.contains("handoff"));
     let add = run(&["add", "--help"]);
     assert_eq!(add, run(&["help", "add"]));
     assert_eq!(add, run(&["add", "-h"]));
@@ -37,7 +36,7 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     {
         let name = line.split_whitespace().next().unwrap();
         let page = run(&[name, "--help"]);
-        assert!(page.contains(&format!("gtd {}", line.trim())));
+        assert!(page.contains(&format!("gtd {name}")));
         assert!(page.contains("EXAMPLE:"));
     }
     assert!(!root.exists());

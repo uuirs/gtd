@@ -8,7 +8,7 @@ max_attachment_bytes = 20971520
 
 [policy]
 # Restrict non-interactive (non-TTY, e.g. Agent GUI/CLI) invocations to single-repo worker mode
-# (disables -A/--all-projects, prune, and --force), except inside repos listed in admin_repos.
+# (disables -A/--all-projects and prune), except inside repos listed in admin_repos.
 restrict_non_tty = true
 # When true, even PTY/TTY invocations default to restricted mode unless GTD_HUMAN=1 is set.
 require_human_env = false

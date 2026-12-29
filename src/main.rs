@@ -1,6 +1,5 @@
 mod config;
 mod git_ro;
-mod handoff;
 mod hash;
 mod help;
 mod json;
@@ -79,7 +78,6 @@ struct GlobalOpts {
 
 fn classify_error_code(msg: &str) -> &'static str {
     match msg {
-        "timed out waiting for handoff lock" => return "lock_timeout",
         git_ro::UNAVAILABLE => return "git_unavailable",
         git_ro::NOT_REPO => return "not_git_repository",
         git_ro::DENIED => return "git_access_denied",
@@ -234,8 +232,8 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         let topic = positional.get(usize::from(explicit_help));
         return help::print_help(mode, topic.map(String::as_str));
     }
-    if positional.is_empty() {
-        positional.push("resume".into());
+    if positional.is_empty() || positional[0].starts_with('-') {
+        positional.insert(0, "tasks".into());
     }
 
     if positional[0] == "init" {
@@ -253,9 +251,6 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
 
     match positional[0].as_str() {
-        cmd @ ("resume" | "handoff" | "fresh") => {
-            handoff::run(&opts, cmd, &positional[1..], restricted)
-        }
         "repos" => cmd_repos(&opts, &positional[1..]),
         "prune" => {
             if restricted {
@@ -284,7 +279,7 @@ fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
     if !gitignore_path.exists() {
         fs::write(
             &gitignore_path,
-            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\n.handoff.lock\nattachments/\n",
+            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\nattachments/\n",
         )
         .map_err(|e| format!("failed to write {}: {e}", gitignore_path.display()))?;
     }
@@ -307,7 +302,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     while idx < args.len() {
         match args[idx].as_str() {
             "--dir" => explicit_dir = true,
-            "--name" | "-n" => {
+            "--name" => {
                 idx += 1;
                 let val = args
                     .get(idx)
@@ -315,7 +310,9 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                 validate_project_name(val)?;
                 custom_name = Some(val.clone());
             }
-            other if raw_dir.is_none() => raw_dir = Some(other.to_string()),
+            other if raw_dir.is_none() && !other.starts_with('-') => {
+                raw_dir = Some(other.to_string())
+            }
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
@@ -761,7 +758,7 @@ fn cmd_add(
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            "-p" | "--project" => {
+            "-p" => {
                 idx += 1;
                 let val = args
                     .get(idx)
@@ -776,7 +773,7 @@ fn cmd_add(
                     .ok_or_else(|| "missing value for --body".to_string())?;
                 body = Some(val.clone());
             }
-            "--stdin" | "--body-stdin" => {
+            "--stdin" => {
                 body_stdin = true;
             }
             "--attach" => {
@@ -809,6 +806,9 @@ fn cmd_add(
                     .get(idx)
                     .ok_or_else(|| "missing value for --thread".to_string())?;
                 thread = Some(val.clone());
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unexpected argument '{other}'"))
             }
             other => title_parts.push(other.to_string()),
         }
@@ -924,7 +924,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
                     .ok_or_else(|| "missing value for --title".to_string())?;
                 new_title = Some(val.clone());
             }
-            other if id.is_none() => id = Some(other.to_string()),
+            other if id.is_none() && !other.starts_with('-') => id = Some(other.to_string()),
             other => {
                 validate_project_name(other)?;
                 targets.push(other.to_string());
@@ -1061,7 +1061,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
                     }
                 }
             }
-            other if id.is_none() => id = Some(other.to_string()),
+            other if id.is_none() && !other.starts_with('-') => id = Some(other.to_string()),
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
@@ -1246,12 +1246,17 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --offset '{val}'"))?;
             }
-            other if filter_proj.is_none() => filter_proj = Some(other.to_string()),
+            other if filter_proj.is_none() && !other.starts_with('-') => {
+                filter_proj = Some(other.to_string())
+            }
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
     }
 
+    if open_only && opts.all {
+        return Err("cannot combine --open and --all".into());
+    }
     if filter_proj.is_some() && opts.all_projects {
         return Err("cannot combine <project> with -A/--all-projects".to_string());
     }
@@ -1480,43 +1485,22 @@ fn cmd_close(
         );
     }
     let mut id: Option<String> = None;
-    let mut resolution = CloseResolution::Done;
-    let mut resolution_set = false;
+    let mut resolution = None;
     let mut result: Option<String> = None;
     let mut result_stdin = false;
     let mut attach_paths: Vec<PathBuf> = Vec::new();
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            "--done" => {
-                if resolution_set {
-                    return Err(
-                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
-                            .to_string(),
-                    );
+            "--reject" | "--blocked" => {
+                if resolution.is_some() {
+                    return Err("cannot combine multiple close status flags".into());
                 }
-                resolution = CloseResolution::Done;
-                resolution_set = true;
-            }
-            "--reject" | "--rejected" => {
-                if resolution_set {
-                    return Err(
-                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
-                            .to_string(),
-                    );
-                }
-                resolution = CloseResolution::Rejected;
-                resolution_set = true;
-            }
-            "--blocked" | "--block" => {
-                if resolution_set {
-                    return Err(
-                        "cannot combine multiple close status flags (--done, --reject, --blocked)"
-                            .to_string(),
-                    );
-                }
-                resolution = CloseResolution::Blocked;
-                resolution_set = true;
+                resolution = Some(if args[idx] == "--reject" {
+                    CloseResolution::Rejected
+                } else {
+                    CloseResolution::Blocked
+                });
             }
             "--result" => {
                 idx += 1;
@@ -1525,7 +1509,7 @@ fn cmd_close(
                     .ok_or_else(|| "missing value for --result".to_string())?;
                 result = Some(val.clone());
             }
-            "--stdin" | "--result-stdin" => {
+            "--stdin" => {
                 result_stdin = true;
             }
             "--attach" => {
@@ -1535,7 +1519,7 @@ fn cmd_close(
                     .ok_or_else(|| "missing value for --attach".to_string())?;
                 attach_paths.push(PathBuf::from(val));
             }
-            other if id.is_none() => id = Some(other.to_string()),
+            other if id.is_none() && !other.starts_with('-') => id = Some(other.to_string()),
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
@@ -1564,7 +1548,7 @@ fn cmd_close(
     let outcome = close_task(
         &opts.root,
         &id,
-        resolution,
+        resolution.unwrap_or(CloseResolution::Done),
         result,
         result_attachments,
         scope.as_deref(),
@@ -1747,7 +1731,7 @@ mod integration_tests {
             .unwrap()
             .is_none());
 
-        // 7. Flat task coordination: add, tasks, claim, --release, --force, done
+        // 7. Flat task coordination: add, tasks, progress, release, close
         run(vec![
             "--root".into(),
             root_str.clone(),
@@ -1931,7 +1915,7 @@ mod integration_tests {
         assert!(validate_project_name("../escape").is_err());
         assert!(validate_project_name("a/b").is_err());
 
-        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, prune, --force, and cross-repo task reads
+        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, prune and cross-repo task reads
         fs::write(
             &cfg_file,
             "[policy]\nrequire_human_env = true\nadmin_repos = [\"hq\"]\n",

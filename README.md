@@ -50,13 +50,17 @@ Registration follows symlinks to their real paths. If a saved root becomes a lin
 
 ### Ask for clarification
 
+Use `ask --back` only on incoming requests from other projects. Results and clarification questions are both responses. To request more work after receiving a response, use `gtd ask -p <project>` with the full revised requirements.
+
+For local work, keep the same task and record what you learned with `gtd progress <id>`. Use `gtd progress <id> --release "Next check..."` to hand it off. Local tasks cannot request a reply to their own project.
+
 For a request from another project, send a question back to the direct sender when you need a decision.
 
 ```sh
 gtd ask --back a3f9c2 "Should the sidebar collapse at 320px?"
 ```
 
-This closes your task as blocked and opens a separate clarification task for the sender. No one else receives the question. If there is no external sender, the command fails and leaves the task unchanged. The sender can issue a revised request when ready.
+This closes your task as blocked and opens a separate clarification task for the sender. Only the sender receives the question, along with the original title, body and input attachments. This includes coordinators who forwarded the request blind. If there is no external sender, the command returns `no_external_requester` and leaves the task unchanged. The sender can issue a revised request when ready.
 
 ### Forward a request
 

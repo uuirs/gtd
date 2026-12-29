@@ -69,6 +69,28 @@ impl TaskStatus {
     }
 }
 
+pub const NO_EXTERNAL_REQUESTER: &str =
+    "this task has no external requester. Use 'gtd progress <id> --release' to hand off unfinished work.";
+pub const LOCAL_REPLY: &str =
+    "reply target cannot be the same as the task project. Use 'gtd progress' for local updates.";
+pub const RESPONSE_CANNOT_ASK_BACK: &str =
+    "this task is a response. Use 'gtd ask -p <project>' to send a new, self-contained request.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Request,
+    Response,
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Response => "response",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseResolution {
     AskBack,
@@ -167,6 +189,7 @@ pub struct ProgressOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskItem {
+    pub kind: TaskKind,
     pub id: String,
     pub thread: Option<String>,
     pub status: TaskStatus,
@@ -233,6 +256,7 @@ impl TaskItem {
     /// Compact summary for `gtd tasks --json` / `gtd forward --json`: omits `body` and `result`.
     pub fn to_summary_json(&self, include_thread: bool) -> JsonValue {
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
+        fields.push(("kind", JsonValue::Str(self.kind.as_str().into())));
         if include_thread {
             fields.push(("from", JsonValue::opt_str(self.from.as_deref())));
             fields.push((
@@ -264,6 +288,7 @@ impl TaskItem {
 
     pub fn to_json(&self, include_thread: bool) -> JsonValue {
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
+        fields.push(("kind", JsonValue::Str(self.kind.as_str().into())));
         if include_thread {
             fields.push(("from", JsonValue::opt_str(self.from.as_deref())));
             fields.push((
@@ -312,6 +337,7 @@ impl TaskItem {
             owner_tag,
             self.title
         );
+        out.push_str(&format!("  kind: `{}`\n", self.kind.as_str()));
         if let Some(th) = self
             .thread
             .as_deref()
@@ -765,10 +791,7 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
             continue;
         }
         if t == params.project {
-            return Err(format!(
-                "reply target cannot be the same as task project '{}'",
-                params.project
-            ));
+            return Err(LOCAL_REPLY.into());
         }
         if !reply_to.iter().any(|r: &String| r == t) {
             reply_to.push(t.to_string());
@@ -809,6 +832,7 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
     let now_ts = now_rfc3339_utc();
     let date: String = now_ts.chars().take(10).collect();
     let item = TaskItem {
+        kind: TaskKind::Request,
         id,
         thread,
         status: TaskStatus::Open,
@@ -1085,12 +1109,16 @@ pub fn close_task(
     }
     // A clarification goes only to the direct sender, even with multiple result subscribers.
     let recipients = if resolution == CloseResolution::AskBack {
+        if items[pos].kind == TaskKind::Response {
+            return Err(RESPONSE_CANNOT_ASK_BACK.into());
+        }
         if cleaned_result.is_none() {
-            return Err("a question is required".into());
+            return Err("question cannot be empty".into());
         }
         let sender = items[pos].from.as_ref()
             .filter(|alias| **alias != items[pos].project)
-            .ok_or("this task has no external requester")?;
+            .ok_or(NO_EXTERNAL_REQUESTER)?;
+        check_stored_attachments(root, &items[pos].attachments)?;
         vec![sender.clone()]
     } else {
         items[pos].reply_to.clone()
@@ -1117,9 +1145,21 @@ pub fn close_task(
         let prefix = resolution.reply_prefix();
         let reply_title: String = format!("[{prefix}] {}", updated.title)
             .chars().take(MAX_TITLE_CHARS).collect();
-        let reply_body = updated.result.clone().or_else(|| {
-            Some(format!("Task closed as {}.", updated.status.as_str()))
-        });
+        let (reply_body, attachments) = if resolution == CloseResolution::AskBack {
+            // Include the full title here because the prefixed display title may be truncated.
+            let question = updated.result.as_deref().expect("validated question");
+            let mut body = format!("Question\n{question}\n\nOriginal request\n{}", updated.title);
+            if let Some(details) = &updated.body {
+                body.push_str("\n\n");
+                body.push_str(details);
+            }
+            (body, &updated.attachments)
+        } else {
+            let body = updated.result.clone().unwrap_or_else(|| {
+                format!("Task closed as {}.", updated.status.as_str())
+            });
+            (body, &updated.result_attachments)
+        };
         let thread_id = updated.effective_thread().to_string();
         for target_proj in &recipients {
             if target_proj.is_empty() || target_proj == &updated.project {
@@ -1127,6 +1167,7 @@ pub fn close_task(
             }
             let reply_id = generate_task_id(root, &items, target_proj, &reply_title);
             let reply = TaskItem {
+                kind: TaskKind::Response,
                 id: reply_id,
                 thread: Some(thread_id.clone()),
                 status: TaskStatus::Open,
@@ -1139,9 +1180,9 @@ pub fn close_task(
                 git_head: None,
                 from: Some(updated.project.clone()),
                 reply_to: Vec::new(),
-                body: reply_body.clone(),
+                body: Some(reply_body.clone()),
                 result: None,
-                attachments: updated.result_attachments.clone(),
+                attachments: attachments.clone(),
                 result_attachments: Vec::new(),
             };
             items.push(reply.clone());
@@ -1240,6 +1281,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             .cloned()
             .collect();
         let cloned = TaskItem {
+            kind: TaskKind::Request,
             id: new_id,
             thread: Some(inherited_thread.clone()),
             status: TaskStatus::Open,
@@ -1320,7 +1362,14 @@ fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
                 }
             }
             if let Some(indented) = line.strip_prefix("  ") {
-                if let Some(val) = indented.strip_prefix("thread:") {
+                if let Some(val) = indented.strip_prefix("kind:") {
+                    current.kind = match val.trim().trim_matches('`') {
+                        "request" => TaskKind::Request,
+                        "response" => TaskKind::Response,
+                        _ => return Err(format!("invalid task kind for '{}'", current.id)),
+                    };
+                    continue;
+                } else if let Some(val) = indented.strip_prefix("thread:") {
                     let v = val.trim();
                     let parsed = parse_backtick_token(v)
                         .map(|(tok, _)| tok.to_string())
@@ -1443,6 +1492,7 @@ fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
         };
 
         items.push(TaskItem {
+            kind: TaskKind::Request,
             id,
             thread: None,
             status,

@@ -42,7 +42,7 @@ fn commands(mode: AccessMode) -> Vec<Command> {
             "ask [-p <project>] <title...> [options] [--thread <id>]"
         },
         "Request work or ask for clarification.",
-        "gtd ask --back <id> <question...>\nAsk the direct requester for clarification or a decision. This closes the current task as blocked and sends the question only to that requester.\n\nTitle limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here on close\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd ask -p api \"Fix login timeout\" --reply",
+        "gtd ask --back <id> <question...>\nOnly cross-project requests accept --back. For a response, start a new request with gtd ask.\nHand off local work with gtd progress <id> --release.\nAsk the direct requester for clarification or a decision. This closes the current task as blocked and sends the question, original request and input attachments only to that requester.\n\nTitle limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here from another project\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd ask -p api \"Fix login timeout\" --reply",
     );
     add(
         "forward <id> <project>... [--no-inherit-reply] [--reply] [--reply-to <project>]... [--title <text>]",

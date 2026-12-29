@@ -634,7 +634,9 @@ fn clarification_returns_only_to_the_direct_sender() {
         assert!(!details.contains(hidden), "{details}");
     }
     assert!(!cli(&hq, &ws, &["ask", "--back", child, "other project"]).status.success());
-    assert!(!cli(&b, &ws, &["ask", "--back", child, "  "]).status.success());
+    let blank = cli(&b, &ws, &["ask", "--back", child, "  "]);
+    assert!(!blank.status.success());
+    assert!(String::from_utf8(blank.stderr).unwrap().contains("\"code\": \"invalid_argument\""));
     let question = ["ask", "--back", child, "Dynamic shapes?"];
     assert_eq!(success(cli_plain(&b, &ws, &question)),
         "Question submitted.\nTask returned to the requester for reconsideration.\nNo further action required.\n");
@@ -643,7 +645,9 @@ fn clarification_returns_only_to_the_direct_sender() {
     assert_eq!(admin(&["show", id]), original);
     let pending = admin(&["--open"]);
     assert_eq!(pending.matches("[Clarification requested]").count(), 1);
-    let feedback = admin(&["show", task_id(&pending)]);
+    let feedback = admin(&["show", task_id(&pending), "--export", "returned"]);
+    assert_eq!(fs::read(hq.join("returned/spec")).unwrap(), b"shared inputs");
+    assert!(feedback.contains("Original request\\nSupport operator"));
     assert!(feedback.contains("Dynamic shapes?") && feedback.contains("\"from\": \"worker\""));
     assert!(feedback.contains(&format!("\"thread\": \"{id}\"")));
     assert_eq!(success(cli(&a, &ws, &[])).trim(), "[]");
@@ -657,7 +661,95 @@ fn clarification_returns_only_to_the_direct_sender() {
     assert!(admin(&["--open"]).contains("[reply]"));
     assert_eq!(success(cli(&a, &ws, &[])).trim(), "[]");
     let local = worker(&["ask", "local task"]);
-    assert!(!cli(&b, &ws, &["ask", "--back", task_id(&local), "why?"]).status.success());
+    let error = cli(&b, &ws, &["ask", "--back", task_id(&local), "why?"]);
+    assert!(!error.status.success());
+    assert!(String::from_utf8(error.stderr).unwrap().contains("\"code\": \"no_external_requester\""));
     assert!(worker(&["--open"]).contains("local task"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn worker_can_recover_request_inputs_without_execution_history() {
+    let base = unique_tmp("returned-inputs");
+    let ws = base.join("workspace");
+    let a = base.join("client");
+    let b = base.join("backend");
+    for dir in [&a, &b] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    fs::write(a.join("schema"), "v1").unwrap();
+    let title = "x".repeat(256);
+    let request = success(cli(&a, &ws, &[
+        "ask", "-p", "backend", &title, "--body", "spec v1\nsecond line", "--attach", "schema",
+    ]));
+    let id = task_id(&request);
+    fs::remove_file(a.join("schema")).unwrap();
+    success(cli(&b, &ws, &["progress", id, "private attempt"]));
+    success(cli(&b, &ws, &["ask", "--back", id, "which version?"]));
+    let pending = success(cli(&a, &ws, &["--open"]));
+    let feedback = success(cli_plain(&a, &ws, &["show", task_id(&pending), "--export", "returned"]));
+    assert!(feedback.contains(&format!(
+        "Question\nwhich version?\n\nOriginal request\n{title}\n\nspec v1\nsecond line"
+    )), "{feedback}");
+    assert!(!feedback.contains("private attempt") && !feedback.contains("backend"));
+    assert_eq!(fs::read(a.join("returned/schema")).unwrap(), b"v1");
+    assert_eq!(fs::read_dir(ws.join("attachments")).unwrap().count(), 1);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn responses_end_the_exchange_and_local_work_stays_on_one_task() {
+    let base = unique_tmp("response-kind");
+    let ws = base.join("workspace");
+    let a = base.join("client");
+    let b = base.join("backend");
+    for dir in [&a, &b] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    let client = |args: &[&str]| success(cli(&a, &ws, args));
+    let backend = |args: &[&str]| success(cli(&b, &ws, args));
+    let reject = |args: &[&str], code: &str| {
+        let before = snapshot_tree(&ws);
+        let out = cli(&a, &ws, args);
+        assert!(!out.status.success());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(&format!("\"code\": \"{code}\"")), "{err}");
+        assert_eq!(snapshot_tree(&ws), before);
+        err
+    };
+    for action in ["question", "done", "blocked", "rejected"] {
+        // A user-supplied prefix cannot change a request's kind.
+        let sent = client(&["ask", "-p", "backend", "[Clarification requested] API", "--reply"]);
+        assert!(sent.contains("\"kind\": \"request\""));
+        let id = task_id(&sent);
+        match action {
+            "question" => backend(&["ask", "--back", id, "Which version?"]),
+            "done" => backend(&["close", id]),
+            "blocked" => backend(&["close", id, "--blocked"]),
+            _ => backend(&["close", id, "--reject"]),
+        };
+        let pending = client(&["--open"]);
+        assert_eq!(pending.matches("\"kind\": \"response\"").count(), 1);
+        let response = task_id(&pending);
+        client(&["progress", response, "reviewing"]);
+        assert!(client(&["show", response]).contains("\"kind\": \"response\""));
+        let err = reject(&["ask", "--back", response, "v2 please"], "response_cannot_ask_back");
+        assert!(err.contains("gtd ask -p"));
+        client(&["close", response]);
+        assert_eq!(backend(&[]).trim(), "[]");
+    }
+    reject(&["ask", "local", "--reply"], "local_reply_not_allowed");
+    reject(&["ask", "local", "--reply-to", "client"], "local_reply_not_allowed");
+    let local = client(&["ask", "local"]);
+    let id = task_id(&local);
+    client(&["progress", id, "first attempt"]);
+    let err = reject(&["ask", "--back", id, "why?"], "no_external_requester");
+    assert!(err.contains("progress") && err.contains("--release"));
+    client(&["progress", id, "--release", "next check"]);
+    let details = client(&["show", id]);
+    assert!(details.contains("first attempt") && details.contains("next check"));
+    assert_eq!(task_id(&client(&["--open"])), id);
     fs::remove_dir_all(base).unwrap();
 }

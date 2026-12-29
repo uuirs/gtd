@@ -79,6 +79,9 @@ struct GlobalOpts {
 
 fn classify_error_code(msg: &str) -> &'static str {
     match msg {
+        task::LOCAL_REPLY => return "local_reply_not_allowed",
+        task::RESPONSE_CANNOT_ASK_BACK => return "response_cannot_ask_back",
+        task::NO_EXTERNAL_REQUESTER => return "no_external_requester",
         git_ro::UNAVAILABLE => return "git_unavailable",
         git_ro::NOT_REPO => return "not_git_repository",
         git_ro::DENIED => return "git_access_denied",
@@ -1129,6 +1132,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
             println!("From: `@{sender}`");
         }
     }
+    println!("Kind: {}", item.kind.as_str());
     println!("Title: {}", item.title);
     if let Some(owner) = &item.owner {
         println!("By: `{owner}`");

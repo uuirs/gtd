@@ -8,6 +8,10 @@
 
 **A task should be executable without knowing who requested it.** Include the deliverable, inputs, constraints and a way to verify the result. Keep local notes, code anchors and exploratory work in the executing project. If a prerequisite is missing, reporting the blocker is a valid outcome. The requester can revise the task and dispatch it again.
 
+**Requests are self-contained. Responses carry their request.** Each request and response should make sense in a fresh session. The requester needs the original requirements to interpret a question and decide what to change. The executor should be able to handle a revised request on its own. Start a fresh task without a previous-task link or automatic replay of earlier attempts. The requester carries the intent across rounds.
+
+**Within a project, continue the work. Across projects, exchange deliverables.** Local sessions share a queue and a task history. Record findings with `progress` and hand off unfinished work with `progress --release` so the next session can use the same ID, notes and code anchors. Across projects, each request can end with a response. A new decision starts a new request.
+
 **Each project owns its deliverable.** A project that supplies an interface specification has completed its assignment even if the implementation that depends on it remains blocked. Related tasks can have different outcomes. A shared thread alone says nothing about overall completion.
 
 **Give coordinators a broader view of collaboration.** A coordinator may need to know who sent a request to decide where a question belongs. An executor can deliver a result without seeing the subscriber list. Keep coordination grounded in explicitly delivered requests, questions, results and permitted summaries. External code, private progress and local paths stay outside that view.
@@ -57,22 +61,26 @@ A disconnected volume is not evidence that a project should be deleted. Require 
 
 ### Requests, questions and results
 
+Task kind and lifecycle status are independent. `ask` and explicit forward copies create a `request`. A result notification or clarification creates an open `response`, even when the originating request closed as blocked. Both kinds support progress, release and close. Only a request can use `ask --back`. On a response, return `response_cannot_ask_back` without writing anything. Send a fresh, self-contained request for further work.
+
+Use stored `kind` for this check. User-written titles can contain any prefix. Older records without a kind default to `request`, so the guard applies to responses created by updated writers. Local `ask --reply` and an explicit reply address equal to the task destination fail with `local_reply_not_allowed`. Local requests keep `from` empty.
+
 `ask` replaces `add`. For cross-project requests, record the current registered project as `from`. A forward records the forwarding project, including during blind dispatch. This identifies the direct sender without granting access to its workspace. A local request or a request from outside a registered project has no external return address. Existing records without a sender remain readable. Never infer a sender from subscribers. Older writers can discard this field, so upgrade writers together.
 
 `forward` copies an active request to each destination. Callers must use the returned IDs. Keep the source and its history intact, even for a single destination. Copy the title, body, input attachment references and thread. Start each copy open with fresh timestamps and no owner, Git revision, progress, anchors or results. This permits later dispatch after work starts or resumes. The owning project can reject a misdirected request. Coordinators cannot close external originals.
 
 For ordinary closure, create one result task per subscriber with the result attachments. A forward inherits subscribers unless `--no-inherit-reply` clears them. Then append explicit recipients, deduplicate and exclude the destination. Leave the original subscriptions unchanged.
 
-**The same event can mean different things to each side.** With `ask --back`, the executor has successfully submitted a question and can stop. The requester has a decision to make. Disclose the terminal effect in help. Atomically close the current task as blocked and create one open clarification in the same thread for its direct sender. Skip ordinary result notifications. Without a valid external sender, leave the task unchanged. No waiting state or automatic resumption is needed.
+**The same event can mean different things to each side.** With `ask --back`, the executor has successfully submitted a question and can stop. The requester has a decision to make. Disclose the terminal effect in help. Atomically close the current task as blocked and create one open clarification in the same thread for its direct sender. Include the question, the full title and body as dispatched, and references to the input attachments. A coordinator who forwarded blind can read these inputs in the returned clarification. This does not grant access to the external task, its progress or its code anchors. Skip ordinary result notifications. A missing external sender returns `no_external_requester`. An empty question returns `invalid_argument`. Both leave the task unchanged. No waiting state or automatic resumption is needed.
 
-If A asks a coordinator to dispatch work to B, a question from B goes to the coordinator. The original coordination task and sibling assignments keep their state. The coordinator can answer with a revised request or ask A separately. Asking back on the clarification itself would address B.
+If A asks a coordinator to dispatch work to B, a question from B goes to the coordinator. The original coordination task and sibling assignments keep their state. The coordinator can answer with a revised request or ask A separately. The clarification ends that exchange. The coordinator cannot ask back on it.
 
 ## Current implementation contracts
 
 Revisit these decisions with reasons, migration impact and tests.
 
 - **Read-only targets.** Never write configuration or caches into inspected projects or run their code. Git probes use `--no-optional-locks` and read-only operations. Progress captures HEAD, branch and dirty state when available. `show` reports changes since each anchor, with unknown drift for unavailable revisions.
-- **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `from`, `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
+- **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `kind`, `from`, `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
 - **Atomic index writes.** Use an exclusive lockfile with stale-lock recovery, sync the temporary file, rename it and sync the parent. Keep task IDs at six hexadecimal characters.
 - **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. The first report moves `[ ]` to `[@]`. Subsequent reports leave the index untouched. Release appends an event and moves `[@]` to `[ ]`. For in-progress rows, the text list estimates the last report from log modification time and falls back to the indexed update time. Neither indicates worker liveness. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
 - **Terminal outcomes.** Done `[x]`, rejected `[~]` and blocked `[?]` all close a task. Under the task lock, reject every subsequent close with `already_closed` before changing results or sending replies. The active list excludes them. Use release for a pause.

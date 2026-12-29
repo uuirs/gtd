@@ -71,7 +71,7 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 
 ## 6. Daily handoff log
 
-`gtd handoff` uses the logical repo resolved from the current directory, including worktrees and submodules. An explicit `-p <repo>` resolves one registered alias independently of the current directory for reads and appends. Unknown aliases fail without fallback. No task ID or lease token is required. Read and write operations require the workspace itself to be a Git working tree root. A missing workspace repository returns `handoff_git_required`. GTD never initializes or pushes it.
+`gtd resume` (also bare `gtd`) reads five recent entries and outstanding tasks without registration or lock creation. `--handoffs-only` skips task access. Legacy flagged reads retain their old output and warn on stderr. `gtd handoff` requires explicit input for writes and uses the logical repo resolved from the current directory, including worktrees and submodules. An explicit `-p <repo>` resolves one registered alias independently of the current directory for reads and appends. Unknown aliases fail without fallback. No task ID or lease token is required. Read and write operations require the workspace itself to be a Git working tree root. A missing workspace repository returns `handoff_git_required`. GTD never initializes or pushes it.
 
 - **Write** — Append a timestamped Markdown entry to the local calendar day. An HTML comment holds the SHA-256 digest of the body without trailing line breaks. An identical digest on the same day skips the write. Corrections are new entries. No automatic summary or carry-over occurs at midnight.
 - **Read** — Select the latest nonempty day by default. `--days N` selects the latest N recorded dates. `--limit N` takes the last N entries within the selection, across all dates if used alone. Display oldest first.
@@ -81,7 +81,7 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 
 `gtd install-skill codex` installs embedded instructions and explicit-invocation metadata in the user skill directory independently of project resolution. Codex handles `$gtd help` without project access and maps `$gtd repos` to registry discovery. `$gtd -p <repo>` reads only the named handoff log. `$gtd handoff -p <repo>` targets the same alias for comparison and append. Default context recovery, task recommendations and status remain local. It selects session deltas and recommends work. Rust owns repository scope, task state, deduplication and commits. The integration has no background capture or session hooks.
 
-An explicit `$gtd fresh` sequences current-project handoff and host session creation. A confirmed duplicate or no material change also permits recovery. Failures stop the transition. The new session starts with `$gtd` in the same directory and reconstructs context from GTD without inheriting chat history. CLI help provides equivalent instructions for agents without the skill. Rust has no host dependency.
+`gtd fresh` returns manual recovery steps only after an append or duplicate. An explicit `$gtd fresh` sequences current-project handoff and host session creation. A confirmed duplicate or no material change also permits recovery. Failures stop the transition. The new session starts with `$gtd` in the same directory and reconstructs context from GTD without inheriting chat history. CLI help provides equivalent instructions for agents without the skill. Rust has no host dependency.
 
 ## 7. Proposal: Opt-in knowledge handoff between sessions
 

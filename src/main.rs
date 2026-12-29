@@ -232,7 +232,10 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         i += 1;
     }
 
-    if show_help || positional.is_empty() {
+    if positional.is_empty() {
+        positional.push("resume".into());
+    }
+    if show_help {
         let cfg = Config::load(&opts.root).unwrap_or_default();
         let mode = detect_access_mode(&cfg, &opts.root);
         print_help(mode);
@@ -258,7 +261,9 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
 
     match positional[0].as_str() {
-        "handoff" => handoff::run(&opts, &positional[1..]),
+        cmd @ ("resume" | "handoff" | "fresh") => {
+            handoff::run(&opts, cmd, &positional[1..], restricted)
+        }
         "repos" => cmd_repos(&opts, &positional[1..]),
         "prune" => {
             if restricted {
@@ -290,7 +295,8 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
                    handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
                    repos                                        List registered repos and active task counts\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
@@ -323,7 +329,8 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
                    handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
@@ -352,7 +359,8 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   handoff [-p <repo>] [--days N] [--limit N]   Read handoffs (default: current repo, latest day)\n\
+                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
                    handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
@@ -384,16 +392,19 @@ fn print_help(mode: AccessMode) {
     }
     println!(
         r#"
-HANDOFF READ OPTIONS (N must be a positive integer):
+RESUME OPTIONS (N must be a positive integer):
   --limit N    Read the last N handoff entries across days.
   --days N     Search the N most recent days with entries.
   Together, --limit caps the total across the selected days.
-  With neither option, read all entries from the latest day with records.
+  With neither option, read the latest five entries. Bare gtd means gtd resume.
+  --handoffs-only skips tasks, including for cross-project comparisons.
+  Legacy handoff reads with --days, --limit or -p are deprecated.
+  Bare handoff requires text or --stdin and never waits for implicit input.
 
 SESSION HANDOFF FOR AGENTS (no skill or task required):
   When the user requests a handoff, use the current repo by default.
   For a named repo, add -p <repo> to BOTH commands. Never fall back on error.
-  1. Read recent entries with `gtd handoff --limit 5 --json`. Stop if the read fails.
+  1. Read recent entries with `gtd resume --handoffs-only --limit 5 --json`. Stop if the read fails.
   2. Compare this session with those entries. Skip writing if nothing material changed.
      Summarize only new decisions and reasons, corrections, verified results and
      remaining work with a concrete next step. Cite relevant commits or relative paths.
@@ -404,13 +415,15 @@ SESSION HANDOFF FOR AGENTS (no skill or task required):
   If handoff_git_required occurs, ask the user to initialize the GTD workspace
   themselves (default: git init ~/.gtd).
 
-FRESH SESSION FOR AGENTS ($gtd fresh, host workflow only):
+FRESH SESSION FOR AGENTS ($gtd fresh):
+  gtd fresh <text> or --stdin saves in the current project and prints next steps.
+  Only the host can create a session.
   1. Only on explicit request, perform the current project handoff above.
      Continue if saved, already recorded or no update was needed. Stop on errors.
   2. Open one independent session in the same project and working directory.
      Keep this session open. Never fork or copy chat history.
   3. Send only `$gtd` if the skill is installed. Otherwise send this prompt:
-     Run `gtd handoff --limit 5 --json` and `gtd tasks --json` independently.
+     Run `gtd resume --json`.
      Summarize decisions, reasons, open work and the next step without making changes.
   If the host cannot open a session, give the user the prompt to run manually."#
     );
@@ -594,6 +607,14 @@ fn sanitize_discovered_name(raw_name: &str) -> String {
 
 /// Resolves the Git repo/worktree containing `dir`, auto-registering the logical main repo if not yet listed.
 fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry>, String> {
+    project_for_dir(root, dir, true)
+}
+
+fn project_for_dir(
+    root: &Path,
+    dir: &Path,
+    register: bool,
+) -> Result<Option<ProjectEntry>, String> {
     let Some(wt) = detect_git_worktree(dir) else {
         return Ok(None);
     };
@@ -631,6 +652,9 @@ fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry
         path: wt.main_repo_root,
         tags: Vec::new(),
     };
+    if !register {
+        return Ok(Some(entry));
+    }
     entries.push(entry.clone());
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     save_registry(root, &entries)?;

@@ -96,8 +96,8 @@ Use these prompts in Codex. Unqualified project requests use the current Git rep
 
 | Prompt | Behavior |
 | --- | --- |
-| `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
-| `$gtd help` | Show all nine prompts and their read or write behavior without accessing project data. |
+| `$gtd resume` or `$gtd` | Read five recent handoff entries and outstanding tasks. Summarize decisions and suggest a next step. |
+| `$gtd help` | Show all prompts and their read or write behavior without accessing project data. |
 | `$gtd repos` | List registered aliases and active task counts. |
 | `$gtd -p <repo>` | Summarize the named project’s five latest handoff entries without querying tasks. |
 | `$gtd next` | Recommend an available task without claiming it. |
@@ -106,7 +106,7 @@ Use these prompts in Codex. Unqualified project requests use the current Git rep
 | `$gtd handoff -p <repo>` | Append only session updates relevant to the named project. |
 | `$gtd fresh` | Perform a current-project handoff, then start an independent session with `$gtd`. |
 
-Both handoff prompts and `$gtd fresh` can write entries. Ask for a preview to review it first. Normal project auto-registration still applies. See [daily handoffs](#daily-handoffs) for workspace setup.
+Both handoff prompts and `$gtd fresh` can write entries. Ask for a preview to review it first. Resume never registers projects. See [daily handoffs](#daily-handoffs) for workspace setup.
 
 After upgrading GTD, rerun the installer. Identical files are skipped. Review any local changes before using `gtd install-skill codex --force` to replace the bundled files.
 
@@ -116,9 +116,13 @@ For example, `$gtd -p api` reads recent entries and `$gtd handoff -p api` record
 
 Ask the agent to run `$gtd fresh` to start over in the same project without copying chat history. The original conversation stays open. A duplicate or an empty update still allows a fresh start. A failed handoff stops the workflow.
 
-The host creates the session. There is no `gtd fresh` shell command. Agents without the skill can follow `gtd --help` for a read-only recovery prompt. If session creation is unavailable, open a new conversation in the same directory and use that prompt or `$gtd`.
+The host creates the session. The shell command `gtd fresh "summary"` (or `gtd fresh --stdin`) saves a current-project entry and returns manual steps after success or a duplicate. Without input it shows usage. It never opens a session itself. Agents without the skill can follow `gtd --help` for a read-only recovery prompt. If session creation is unavailable, open a new conversation in the same directory and use that prompt or `$gtd`.
 
 ## Daily handoffs
+
+`gtd` and `gtd resume` read the latest five entries and outstanding tasks. JSON includes `repo`, `days` and `tasks`. Use `gtd resume -p api` or `$gtd resume -p api` for a registered project when task access permits. For comparisons or restricted cross-project reads, use `gtd resume -p api --handoffs-only` to omit tasks.
+
+Bare `gtd handoff` shows usage without reading stdin. During migration, reads with `--limit`, `--days` or `-p` alone keep their original JSON and warn on stderr. Switch to `gtd resume --handoffs-only` with the same options. Add `--days 1` to retain the old latest-day default.
 
 Agents can follow the session handoff workflow in `gtd --help` without installing a skill. When asked to record a handoff, compare the session against recent entries, then send only new decisions, rationale, verified results and next steps to `gtd handoff --stdin --json`. Skip empty updates.
 
@@ -126,7 +130,7 @@ All modes can list registered aliases with `gtd repos` and read or append one na
 
 ```bash
 gtd repos --json
-gtd handoff -p api --limit 5
+gtd resume -p api --handoffs-only --limit 5
 gtd handoff -p api "Client now retries twice."
 printf '%s\n' 'Next, verify timeouts.' | gtd handoff -p api --stdin
 ```
@@ -142,10 +146,10 @@ gtd handoff --stdin <<'EOF'
 - Next, verify the retry cap against the release branch.
 EOF
 
-gtd handoff                 # latest day with entries
-gtd handoff --days 3        # last three days with entries
-gtd handoff --limit 5       # last five entries across days
-gtd handoff --days 3 --limit 5 --json
+gtd resume --days 1         # latest day with entries
+gtd resume --days 3        # last three days with entries
+gtd resume --limit 5       # last five entries across days
+gtd resume --days 3 --limit 5 --json
 ```
 
 Each new entry appends to `handoffs/<repo>/YYYY-MM-DD.md` in the workspace using local time. GTD commits only that file and never pushes. Repeating the same text on the same day skips the commit. Trailing line breaks are ignored. Append a correction to supersede an earlier entry. Avoid secrets and raw transcripts because earlier entries remain in Git history.
@@ -157,7 +161,7 @@ Reads return the selected entries in chronological order. JSON reads contain `re
 Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (operate across all projects even inside a repo), `--all` (include closed tasks), `--root <dir>` (override workspace directory).
 
 - `gtd init [--name <alias>] [dir]` — register an existing Git working tree. If you want to create a new repository, run `git init` in the target directory first.
-- [`gtd handoff`](#daily-handoffs) — read recent entries or append with a quoted message or `--stdin`.
+- [`gtd handoff`](#daily-handoffs) — read with `gtd resume` or append with a quoted message or `--stdin`.
 - `gtd repos` — list registered repos and active task counts
 - `gtd prune [--dry-run]` — remove missing repos
 - `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)

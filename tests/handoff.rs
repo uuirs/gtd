@@ -14,11 +14,14 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 fn handoff(dir: &Path, workspace: &Path, args: &[&str]) -> Output {
+    cli(dir, workspace, &[&["handoff"][..], args].concat())
+}
+fn cli(dir: &Path, workspace: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gtd"))
         .current_dir(dir)
         .arg("--root")
         .arg(workspace)
-        .args(["handoff", "--json"])
+        .arg("--json")
         .args(args)
         .output()
         .unwrap()
@@ -50,7 +53,22 @@ fn daily_append_isolated_commits_and_concurrency() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("handoff_git_required"));
     assert_eq!(fs::read_dir(&ws).unwrap().count(), 0);
+    let failed = cli(&a, &ws, &["fresh", "one"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
     git(&ws, &["init", "-q"]);
+    let initial = success(cli(&a, &ws, &[]));
+    assert_eq!(initial, success(cli(&a, &ws, &["resume"])));
+    assert!(initial.contains("\"tasks\""));
+    for args in [
+        vec!["handoff"],
+        vec!["fresh"],
+        vec!["resume", "oops"],
+        vec!["resume", "--stdin"],
+    ] {
+        assert!(!cli(&a, &ws, &args).status.success());
+    }
+    assert_eq!(fs::read_dir(&ws).unwrap().count(), 1);
+    assert!(!ws.join(".git/gtd-handoff.lock").exists());
     for (k, v) in [
         ("user.name", "Test"),
         ("user.email", "test@example.com"),
@@ -67,7 +85,9 @@ fn daily_append_isolated_commits_and_concurrency() {
     let path = ws.join(&rel);
     let original = fs::read_to_string(&path).unwrap();
     assert!(success(handoff(&a, &ws, &["one"])).contains("false"));
-    assert!(!success(handoff(&b, &ws, &[])).contains("one"));
+    let duplicate = success(cli(&a, &ws, &["fresh", "one"]));
+    assert!(duplicate.contains("false") && duplicate.contains("gtd resume"));
+    assert!(!success(cli(&b, &ws, &["resume"])).contains("one"));
     std::thread::scope(|scope| {
         for text in ["two", "three", "four"] {
             scope.spawn(|| {
@@ -85,13 +105,23 @@ fn daily_append_isolated_commits_and_concurrency() {
     assert!(!success(handoff(&a, &ws, &["--limit", "2"])).contains("one"));
     let older = path.with_file_name("2000-01-01.md");
     fs::write(older, original.replace("one", "historic")).unwrap();
-    assert!(!success(handoff(&a, &ws, &[])).contains("historic"));
+    assert!(!success(handoff(&a, &ws, &["--days", "1"])).contains("historic"));
     assert!(success(handoff(&a, &ws, &["--days", "2"])).contains("historic"));
     assert!(success(handoff(&a, &ws, &["--limit", "5"])).contains("historic"));
+    success(cli(&b, &ws, &["add", "beta task"]));
+    assert!(success(cli(&b, &ws, &["resume", "-p", "beta"])).contains("beta task"));
+    assert!(!success(cli(&a, &ws, &[])).contains("beta task"));
     success(handoff(&a, &ws, &["-p", "beta", "external update"]));
-    assert!(success(handoff(&b, &ws, &[])).contains("external update"));
+    assert!(success(cli(&b, &ws, &["resume"])).contains("external update"));
     assert!(success(handoff(&a, &ws, &["-p", "beta", "--limit", "1"])).contains("external update"));
-    assert!(!success(handoff(&a, &ws, &[])).contains("external update"));
+    assert!(!success(handoff(&a, &ws, &["--days", "1"])).contains("external update"));
+    let legacy = handoff(&a, &ws, &["-p", "beta"]);
+    assert!(String::from_utf8_lossy(&legacy.stderr).contains("gtd resume"));
+    assert_eq!(
+        success(legacy),
+        success(cli(&a, &ws, &["resume", "-p", "beta", "--handoffs-only"]))
+    );
+    assert!(!cli(&a, &ws, &["resume", "-p", "beta"]).status.success());
     let head = git(&ws, &["rev-parse", "HEAD"]);
     for args in [
         vec!["-p"],
@@ -103,6 +133,8 @@ fn daily_append_isolated_commits_and_concurrency() {
     }
     assert_eq!(git(&ws, &["rev-parse", "HEAD"]), head);
     fs::write(&path, "manual edit").unwrap();
+    let failed = cli(&a, &ws, &["fresh", "five"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
     assert!(!handoff(&a, &ws, &["five"]).status.success());
     assert_eq!(fs::read_to_string(&path).unwrap(), "manual edit");
     assert!(git(&a, &["status", "--porcelain"]).is_empty());

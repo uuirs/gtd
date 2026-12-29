@@ -215,10 +215,13 @@ fn read(dir: &Path, days: Option<usize>, limit: Option<usize>) -> Result<Vec<Str
     Ok(result)
 }
 
-pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
+pub fn run(opts: &GlobalOpts, cmd: &str, args: &[String], restricted: bool) -> Result<(), String> {
     if opts.all || opts.all_projects {
         return Err("invalid scope: handoff requires a single repo".into());
     }
+    let resume = cmd == "resume";
+    let fresh = cmd == "fresh";
+    let mut only = false;
     let mut project = None;
     let mut days = None;
     let mut limit = None;
@@ -227,7 +230,8 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-p" if project.is_none() => {
+            "--handoffs-only" if resume => only = true,
+            "-p" if !fresh && project.is_none() => {
                 let name = args
                     .next()
                     .filter(|s| !s.starts_with('-'))
@@ -257,6 +261,19 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     {
         return Err("cannot combine handoff read and write options or multiple inputs".into());
     }
+    let writing = stdin || message.is_some();
+    if resume && writing {
+        return Err("resume is read-only".into());
+    }
+    if !resume && !writing {
+        if fresh || (project.is_none() && days.is_none() && limit.is_none()) {
+            return Err(format!("usage: gtd {cmd} <text>|--stdin"));
+        }
+        eprintln!("Deprecated handoff read. Use gtd resume --handoffs-only with the same options (add --days 1 for the latest day).");
+    }
+    if resume && days.is_none() && limit.is_none() {
+        limit = Some(5);
+    }
     let git_dir = workspace(&opts.root)?;
     if stdin {
         message = Some(read_stdin_text()?);
@@ -265,28 +282,25 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     if body.is_some_and(|s| s.trim().is_empty() || s.contains(MARK) || s.contains('\0')) {
         return Err("invalid handoff: empty text, NUL or reserved entry marker".into());
     }
-    // Serialize GTD writers across all projects sharing this Git index.
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(git_dir.join("gtd-handoff.lock"))
-        .map_err(|e| format!("cannot open handoff lock: {e}"))?;
-    let start = std::time::Instant::now();
-    loop {
-        match lock.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 10 => {
-                std::thread::sleep(std::time::Duration::from_millis(30))
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err("timed out waiting for handoff lock".into())
-            }
-            Err(e) => return Err(format!("cannot lock handoff: {e}")),
-        }
-    }
+    let _lock = lock_workspace(&git_dir, writing)?;
+    let current = || {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        crate::project_for_dir(&opts.root, &cwd, false)
+    };
     let repo = match project {
-        Some(name) => name,
+        Some(name) => {
+            if resume && !only && restricted && !current()?.is_some_and(|p| p.name == name) {
+                return Err(
+                    "cannot read tasks outside current repo; use resume --handoffs-only".into(),
+                );
+            }
+            name
+        }
+        None if !writing => {
+            current()?
+                .ok_or("not inside a target git repository; specify -p <repo>")?
+                .name
+        }
         None => resolve_project_from_cwd(&opts.root)?.name,
     };
     validate_project_name(&repo)?;
@@ -311,6 +325,13 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                 }
             );
         }
+        if fresh {
+            let next = "Open a new independent session in this same directory and run gtd resume (or enter $gtd in Codex). Keep this session open.";
+            if !opts.json {
+                println!("{next}");
+            }
+            fields.push(("next", JsonValue::Str(next.into())));
+        }
     } else {
         let pages = read(&dir, days, limit)?;
         if !opts.json {
@@ -320,9 +341,64 @@ pub fn run(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             "days",
             JsonValue::Array(pages.into_iter().map(JsonValue::Str).collect()),
         ));
+        if resume && !only {
+            let tasks: Vec<_> = crate::load_tasks(&opts.root)?
+                .into_iter()
+                .filter(|t| t.project == repo && !t.status.is_closed())
+                .collect();
+            if !opts.json {
+                println!("Outstanding tasks ({})", tasks.len());
+                for t in &tasks {
+                    println!("{} {} {}", t.status.checkbox(), t.id, t.title);
+                }
+            }
+            fields.push((
+                "tasks",
+                JsonValue::Array(
+                    tasks
+                        .iter()
+                        .map(|t| t.to_summary_json(!restricted))
+                        .collect(),
+                ),
+            ));
+        }
     }
     if opts.json {
         println!("{}", JsonValue::obj(fields).to_pretty_string());
     }
     Ok(())
+}
+
+fn lock_workspace(git_dir: &Path, writing: bool) -> Result<Option<fs::File>, String> {
+    // Serialize GTD writers across all projects sharing this Git index.
+    let path = git_dir.join("gtd-handoff.lock");
+    let lock = match OpenOptions::new()
+        .read(true)
+        .write(writing)
+        .create(writing)
+        .truncate(false)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if !writing && e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot open handoff lock: {e}")),
+    };
+    let start = std::time::Instant::now();
+    loop {
+        match if writing {
+            lock.try_lock()
+        } else {
+            lock.try_lock_shared()
+        } {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(30))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("timed out waiting for handoff lock".into())
+            }
+            Err(e) => return Err(format!("cannot lock handoff: {e}")),
+        }
+    }
+    Ok(Some(lock))
 }

@@ -42,7 +42,7 @@ fn commands(mode: AccessMode) -> Vec<Command> {
             "ask [-p <project>] <title...> [options] [--thread <id>]"
         },
         "Request work or ask for clarification.",
-        "gtd ask --back <id> <question...>\nOnly cross-project requests accept --back. For a response, start a new request with gtd ask.\nHand off local work with gtd progress <id> --release.\nAsk the direct requester for clarification or a decision. This closes the current task as blocked and sends the question, original request and input attachments only to that requester.\n\nTitle limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here from another project\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd ask -p api \"Fix login timeout\" --reply",
+        "gtd ask --back <id> <question...>\nOnly cross-project requests accept --back. For a response, start a new request with gtd ask.\nHand off local work with gtd update <id> --release.\nAsk the direct requester for clarification or a decision. This closes the current task as blocked and sends the question, original request and input attachments only to that requester.\n\nTitle limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here from another project\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd ask -p api \"Fix login timeout\" --reply",
     );
     add(
         "forward <id> <project>... [--no-inherit-reply] [--reply] [--reply-to <project>]... [--title <text>]",
@@ -64,9 +64,9 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         "--export copies attachments to disk.",
     );
     add(
-            "progress <id> [note...|--stdin] [--by <label>] [--release]",
-            "Start a task or log progress.",
-            "--by labels the author. --release returns work in progress to open and keeps its history.\n\n  gtd progress a3f9c2 --release \"Test added. Fix the timeout next.\"",
+            "update <id> [note...|--stdin] [--by <label>] [--start|--release]",
+            "Append a note, start work or hand it off.",
+            "Updates append to active tasks without changing status or owner. --by labels the author.\n--start moves open work to in progress and sets the owner. --release returns it to open and clears the owner. Repeating either flag on a later update just logs an entry.\n\n  gtd update a3f9c2 --start\n  gtd update a3f9c2 \"Reproduced the timeout.\"\n\n  gtd update a3f9c2 --release \"Test added. Fix the timeout next.\"",
         );
     add(
             "close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...",
@@ -137,7 +137,7 @@ mod tests {
             let list = commands(mode);
             let has = |name| list.iter().any(|c| c.name() == name);
             assert_eq!(has("remove"), mode != AccessMode::Worker);
-            for name in ["show", "close", "progress"] {
+            for name in ["show", "close", "update"] {
                 assert!(has(name));
             }
             for cmd in list {

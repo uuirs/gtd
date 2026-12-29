@@ -114,7 +114,7 @@ fn code_anchor_since_commits_file_cap_and_readonly_target() {
 
     let task = success(cli(&repo, &ws, &["ask", "check changes"]));
     let id = task_id(&task);
-    let write_out = success(cli(&repo, &ws, &["progress", id, "baseline"]));
+    let write_out = success(cli(&repo, &ws, &["update", id, "--start", "baseline"]));
     assert!(write_out.contains(&head0));
     assert!(write_out.contains("\"branch\": \"main\""));
     assert!(write_out.contains("\"dirty\": false"));
@@ -126,7 +126,7 @@ fn code_anchor_since_commits_file_cap_and_readonly_target() {
     fs::write(repo.join("untracked.tmp"), "wip").unwrap();
     let dirty_status_before = git(&repo, &["status", "--porcelain"]);
     let dirty_git_before = snapshot_tree(&repo.join(".git"));
-    let dirty_write = success(cli(&repo, &ws, &["progress", id, "--release", "dirty"]));
+    let dirty_write = success(cli(&repo, &ws, &["update", id, "--release", "dirty"]));
     assert!(dirty_write.contains("\"dirty\": true"));
     assert_eq!(git(&repo, &["status", "--porcelain"]), dirty_status_before);
     assert_eq!(snapshot_tree(&repo.join(".git")), dirty_git_before);
@@ -179,7 +179,7 @@ fn missing_anchor_commit_reports_unknown() {
 
     let task = success(cli(&repo, &ws, &["ask", "inspect missing revision"]));
     let id = task_id(&task);
-    success(cli(&repo, &ws, &["progress", id]));
+    success(cli(&repo, &ws, &["update", id, "--start"]));
     let head = git(&repo, &["rev-parse", "HEAD"]);
     let log = ws.join("progress").join(format!("{id}.md"));
     let data = fs::read_to_string(&log).unwrap();
@@ -230,11 +230,11 @@ fn explicit_directories_work_without_git_and_respect_nested_roots() {
     assert!(!success(plain(&leaf, &["tasks"])).contains("outer-only"));
     let task = success(plain(&leaf, &["ask", "write"]));
     let id = task_id(&task);
-    let start = success(plain(&leaf, &["progress", id, "working"]));
+    let start = success(plain(&leaf, &["update", id, "--start", "working"]));
     assert!(start.contains("\"anchor\": null"));
     success(plain(
         &leaf,
-        &["progress", id, "--release", "finish the draft"],
+        &["update", id, "--release", "finish the draft"],
     ));
     assert!(success(plain(&leaf, &["--open"])).contains(id));
     assert_eq!(
@@ -244,7 +244,7 @@ fn explicit_directories_work_without_git_and_respect_nested_roots() {
     assert!(!success(plain(&base, &["repos"])).contains("\"valid\": false"));
     assert_eq!(snapshot_tree(&outer), before);
     git(&inner, &["init", "-q"]);
-    let upgraded = success(cli(&leaf, &ws, &["progress", id, "now tracked"]));
+    let upgraded = success(cli(&leaf, &ws, &["update", id, "--start", "now tracked"]));
     assert!(upgraded.contains("\"anchor\": {") && upgraded.contains("\"book\""));
     let shown = success(cli(&inner, &ws, &["show", id]));
     assert!(shown.contains("finish the draft") && shown.contains("now tracked"));
@@ -276,7 +276,7 @@ fn canonical_registration_and_redirected_roots() {
     assert!(success(cli(&docs, &ws, &["init", "--dir"])).contains("\"already_registered\": true"));
     let task = success(cli(&link, &ws, &["ask", "private draft"]));
     let id = task_id(&task);
-    let saved = success(cli(&link, &ws, &["progress", id, "notes"]));
+    let saved = success(cli(&link, &ws, &["update", id, "--start", "notes"]));
     assert!(saved.contains("\"docs\"") && saved.contains("\"anchor\": null"));
     fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
@@ -303,22 +303,22 @@ fn active_work_survives_unrelated_sessions() {
     run(&["init", "--dir"]);
     let plugin = run(&["ask", "plugin"]);
     let plugin = task_id(&plugin);
-    run(&["progress", plugin, "checked plugin paths"]);
-    run(&["progress", plugin, "--release", "verify loader"]);
+    run(&["update", plugin, "--start", "checked plugin paths"]);
+    run(&["update", plugin, "--release", "verify loader"]);
     for _ in 0..6 {
         let done = run(&["ask", "compiler"]);
         run(&["close", task_id(&done)]);
     }
     let ui = run(&["ask", "layout"]);
     let ui = task_id(&ui);
-    run(&["progress", ui, "narrow screen"]);
+    run(&["update", ui, "--start", "narrow screen"]);
     let active = run(&[]);
     assert_eq!(active, run(&["tasks"]));
     assert!(active.contains(plugin) && active.contains(ui));
     assert!(!active.contains("compiler") && !active.contains("verify loader"));
     assert!(run(&["--all"]).contains("compiler"));
     assert!(!run(&["--open"]).contains(ui));
-    run(&["progress", ui, "--release", "check grid"]);
+    run(&["update", ui, "--release", "check grid"]);
     assert!(run(&["--open"]).contains(ui));
     let detail = run(&["show", plugin]);
     assert!(detail.contains("checked plugin paths") && detail.contains("verify loader"));
@@ -355,8 +355,8 @@ fn coordinator_works_locally_and_routes_blind() {
     let local = admin(&["ask", "manage rollout", "--body", "local plan"]);
     let local = task_id(&local);
     assert!(admin(&["show", local]).contains("local plan"));
-    admin(&["progress", local, "start"]);
-    admin(&["progress", local, "--release", "check targets"]);
+    admin(&["update", local, "--start", "start"]);
+    admin(&["update", local, "--release", "check targets"]);
     admin(&["close", local, "--result", "verified"]);
     assert!(admin(&["show", local]).contains("verified"));
     let task = success(cli(
@@ -367,7 +367,7 @@ fn coordinator_works_locally_and_routes_blind() {
     let id = task_id(&task);
     let board = admin(&["tasks", "-A"]);
     assert!(board.contains(id) && !board.contains("private notes"));
-    for command in ["show", "progress", "close"] {
+    for command in ["show", "update", "close"] {
         assert!(!cli(&hq, &ws, &[command, id]).status.success());
         assert!(!cli(&hq, &ws, &[command, id, "-A"]).status.success());
     }
@@ -481,7 +481,7 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     let before = snapshot_tree(&a);
     let task = success(cli(&a, &ws, &["ask", "alpha work", "--attach", "spec"]));
     let id = task_id(&task);
-    success(cli(&a, &ws, &["progress", id, "private progress"]));
+    success(cli(&a, &ws, &["update", id, "--start", "private progress"]));
     success(cli(&a, &ws, &["close", id, "--attach", "result"]));
     let shared = success(cli(
         &b,
@@ -496,7 +496,7 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
         ],
     ));
     let other = task_id(&shared);
-    success(cli(&b, &ws, &["progress", other, "still working"]));
+    success(cli(&b, &ws, &["update", other, "--start", "still working"]));
     assert!(!cli(&a, &ws, &["remove", "alpha", "--with-tasks"])
         .status
         .success());
@@ -599,7 +599,7 @@ fn list_uses_log_time_without_rewriting_index() {
     run(&["init", "--dir"]);
     let added = run(&["ask", "report"]);
     let id = task_id(&added);
-    run(&["progress", id, "start"]);
+    run(&["update", id, "--start", "start"]);
     let index = ws.join("TASKS.md");
     let before = fs::read(&index).unwrap();
     let log = ws.join("progress").join(format!("{id}.md"));
@@ -610,7 +610,7 @@ fn list_uses_log_time_without_rewriting_index() {
         .set_modified(SystemTime::now() - Duration::from_secs(7500))
         .unwrap();
     assert!(list().contains("last report 2h"));
-    run(&["progress", id, "next"]);
+    run(&["update", id, "next"]);
     let fresh = list();
     assert!(fresh.contains("last report ") && !fresh.contains("last report 2h"));
     assert_eq!(fs::read(index).unwrap(), before);
@@ -653,7 +653,7 @@ fn clarification_returns_only_to_the_direct_sender() {
     ));
     let id = task_id(&request);
     assert!(admin(&["show", id]).contains("\"from\": \"requester\""));
-    admin(&["progress", id, "private routing note"]);
+    admin(&["update", id, "--start", "private routing note"]);
     let original = admin(&["show", id]);
     let copy = admin(&["forward", id, "worker"]);
     let child = task_id(&copy);
@@ -695,7 +695,7 @@ fn clarification_returns_only_to_the_direct_sender() {
     assert!(feedback.contains(&format!("\"thread\": \"{id}\"")));
     assert_eq!(success(cli(&a, &ws, &[])).trim(), "[]");
 
-    admin(&["progress", id, "--release", "private handoff"]);
+    admin(&["update", id, "--release", "private handoff"]);
     let extra = admin(&["forward", id, "worker", "--no-inherit-reply", "--reply"]);
     let next = task_id(&extra);
     assert_ne!(next, child);
@@ -741,7 +741,7 @@ fn worker_can_recover_request_inputs_without_execution_history() {
     ));
     let id = task_id(&request);
     fs::remove_file(a.join("schema")).unwrap();
-    success(cli(&b, &ws, &["progress", id, "private attempt"]));
+    success(cli(&b, &ws, &["update", id, "--start", "private attempt"]));
     success(cli(&b, &ws, &["ask", "--back", id, "which version?"]));
     let pending = success(cli(&a, &ws, &["--open"]));
     let feedback = success(cli_plain(
@@ -802,7 +802,7 @@ fn responses_end_the_exchange_and_local_work_stays_on_one_task() {
         let pending = client(&["--open"]);
         assert_eq!(pending.matches("\"kind\": \"response\"").count(), 1);
         let response = task_id(&pending);
-        client(&["progress", response, "reviewing"]);
+        client(&["update", response, "--start", "reviewing"]);
         assert!(client(&["show", response]).contains("\"kind\": \"response\""));
         let err = reject(
             &["ask", "--back", response, "v2 please"],
@@ -819,12 +819,62 @@ fn responses_end_the_exchange_and_local_work_stays_on_one_task() {
     );
     let local = client(&["ask", "local"]);
     let id = task_id(&local);
-    client(&["progress", id, "first attempt"]);
+    client(&["update", id, "--start", "first attempt"]);
     let err = reject(&["ask", "--back", id, "why?"], "no_external_requester");
-    assert!(err.contains("progress") && err.contains("--release"));
-    client(&["progress", id, "--release", "next check"]);
+    assert!(err.contains("update") && err.contains("--release"));
+    client(&["update", id, "--release", "next check"]);
     let details = client(&["show", id]);
     assert!(details.contains("first attempt") && details.contains("next check"));
     assert_eq!(task_id(&client(&["--open"])), id);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn updates_append_and_only_explicit_transitions_change_the_index() {
+    let base = unique_tmp("update");
+    let ws = base.join("workspace");
+    let dir = base.join("project");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| success(cli(&dir, &ws, args));
+    run(&["init", "--dir"]);
+    let added = run(&["ask", "review"]);
+    let id = task_id(&added);
+    let index = || fs::read(ws.join("TASKS.md")).unwrap();
+    let log = || fs::read(ws.join("progress").join(format!("{id}.md"))).unwrap();
+    let open = index();
+    let note = run(&["update", id, "first", "--by", "alice"]);
+    assert!(note.contains("\"status\": \"open\"") && note.contains("\"owner\": null"));
+    let initial = log();
+    run(&["update", id, "--release", "still available"]);
+    assert_eq!(open, index());
+    assert!(log().starts_with(&initial));
+    let start = run(&["update", id, "--start", "--by", "alice"]);
+    assert!(start.contains("\"started\": true"));
+    let active = index();
+    let before = log();
+    run(&["update", id, "--by", "bob", "second"]);
+    let repeated = run(&["update", id, "--start", "--by", "bob"]);
+    assert!(repeated.contains("\"owner\": \"alice\"") && repeated.contains("\"started\": false"));
+    assert_eq!(active, index());
+    assert!(log().starts_with(&before));
+    let before = log();
+    for args in [
+        &["update", id, "--start", "--release"][..],
+        &["progress", id, "legacy"],
+    ] {
+        assert!(!cli(&dir, &ws, args).status.success());
+    }
+    assert_eq!(before, log());
+    assert_eq!(active, index());
+    let released = run(&["update", id, "--release", "next check"]);
+    assert!(released.contains("\"status\": \"open\"") && released.contains("\"owner\": null"));
+    let history = run(&["show", id]);
+    assert_eq!(history.matches("\"event\": \"start\"").count(), 1);
+    assert_eq!(history.matches("\"event\": \"release\"").count(), 1);
+    assert_eq!(history.matches("\"event\": \"progress\"").count(), 4);
+    run(&["close", id]);
+    let closed = log();
+    assert!(!cli(&dir, &ws, &["update", id, "late"]).status.success());
+    assert_eq!(closed, log());
     fs::remove_dir_all(base).unwrap();
 }

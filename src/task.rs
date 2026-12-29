@@ -70,9 +70,9 @@ impl TaskStatus {
 }
 
 pub const NO_EXTERNAL_REQUESTER: &str =
-    "this task has no external requester. Use 'gtd progress <id> --release' to hand off unfinished work.";
+    "this task has no external requester. Use 'gtd update <id> --release' to hand off unfinished work.";
 pub const LOCAL_REPLY: &str =
-    "reply target cannot be the same as the task project. Use 'gtd progress' for local updates.";
+    "reply target cannot be the same as the task project. Use 'gtd update' for local updates.";
 pub const RESPONSE_CANNOT_ASK_BACK: &str =
     "this task is a response. Use 'gtd ask -p <project>' to send a new, self-contained request.";
 
@@ -136,6 +136,7 @@ impl AttachmentRef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressEvent {
+    Start,
     Progress,
     Release,
 }
@@ -143,6 +144,7 @@ pub enum ProgressEvent {
 impl ProgressEvent {
     pub fn as_str(&self) -> &'static str {
         match self {
+            ProgressEvent::Start => "start",
             ProgressEvent::Progress => "progress",
             ProgressEvent::Release => "release",
         }
@@ -159,6 +161,17 @@ pub struct ProgressEntry {
 }
 
 impl ProgressEntry {
+    pub fn heading_meta(&self) -> String {
+        match (self.by.as_deref(), self.event) {
+            (Some(by), ProgressEvent::Start) => format!(" ({by}, started)"),
+            (None, ProgressEvent::Start) => " (started)".to_string(),
+            (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
+            (None, ProgressEvent::Release) => " (released)".to_string(),
+            (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
+            (None, ProgressEvent::Progress) => String::new(),
+        }
+    }
+
     pub fn to_json(&self, since: Option<&AnchorSince>) -> JsonValue {
         let mut fields = vec![
             ("at", JsonValue::Str(self.at.clone())),
@@ -914,6 +927,7 @@ fn parse_progress_marker(
             match k {
                 "at" if !v.is_empty() => at = Some(v.to_string()),
                 "event" => match v {
+                    "start" => event = ProgressEvent::Start,
                     "release" => event = ProgressEvent::Release,
                     _ => event = ProgressEvent::Progress,
                 },
@@ -993,12 +1007,7 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
         }
     }
     let marker = format_progress_marker(entry);
-    let heading_meta = match (entry.by.as_deref(), entry.event) {
-        (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
-        (None, ProgressEvent::Release) => " (released)".to_string(),
-        (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
-        (None, ProgressEvent::Progress) => String::new(),
-    };
+    let heading_meta = entry.heading_meta();
     let mut chunk = format!("\n{marker}\n## {}{heading_meta}\n", entry.at);
     if let Some(ref note) = entry.note {
         chunk.push('\n');
@@ -1011,20 +1020,14 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
     Ok(())
 }
 
-/// Append-only progress reporting:
-/// - `release == false`:
-///   - `open -> in_progress`: appends to `progress/<id>.md` and transitions status in `TASKS.md`.
-///   - `in_progress`: appends to `progress/<id>.md` ONLY (does not rewrite `TASKS.md`).
-/// - `release == true`:
-///   - `in_progress -> open`: appends a release entry to `progress/<id>.md` (preserving history)
-///     and transitions status back to `open` in `TASKS.md`.
+/// Append once under the task lock. Only actual transitions rewrite the index.
 pub fn record_progress(
     root: &Path,
     id: &str,
     owner: Option<&str>,
     note: Option<String>,
     anchor: Option<CodeAnchor>,
-    release: bool,
+    action: ProgressEvent,
     scope_project: Option<&str>,
 ) -> Result<ProgressOutcome, String> {
     let cleaned_note = normalize_optional_text(note);
@@ -1049,19 +1052,17 @@ pub fn record_progress(
             current.status.as_str()
         ));
     }
-    if release && current.status == TaskStatus::Open {
-        return Err(format!("task '{}' is not in progress", current.id));
-    }
+    let event = match (current.status, action) {
+        (TaskStatus::Open, ProgressEvent::Start) => ProgressEvent::Start,
+        (TaskStatus::InProgress, ProgressEvent::Release) => ProgressEvent::Release,
+        _ => ProgressEvent::Progress,
+    };
 
     let sanitized_owner = owner.map(sanitize_owner);
     let now_ts = now_rfc3339_utc();
     let entry = ProgressEntry {
         at: now_ts.clone(),
-        event: if release {
-            ProgressEvent::Release
-        } else {
-            ProgressEvent::Progress
-        },
+        event,
         by: sanitized_owner.clone(),
         anchor,
         note: cleaned_note,
@@ -1070,35 +1071,28 @@ pub fn record_progress(
     // Always append to progress/<id>.md first so progress history is preserved even on failure.
     append_progress_entry(root, &current.id, &entry)?;
 
-    // For an already in-progress task (non-release), do NOT touch TASKS.md.
-    if !release && current.status == TaskStatus::InProgress {
-        return Ok(ProgressOutcome {
-            task: current.clone(),
-            entry,
-            started: false,
-        });
-    }
-
-    let item = current;
-    let started = if release {
-        item.status = TaskStatus::Open;
-        item.owner = None;
-        false
-    } else {
-        let was_open = item.status == TaskStatus::Open;
-        item.status = TaskStatus::InProgress;
-        if let Some(who) = sanitized_owner {
-            item.owner = Some(who);
+    match event {
+        ProgressEvent::Start => {
+            current.status = TaskStatus::InProgress;
+            current.owner = sanitized_owner;
         }
-        was_open
-    };
-    item.updated_at = Some(now_ts);
-    let updated = item.clone();
-    save_tasks_unlocked(root, &items)?;
+        ProgressEvent::Release => {
+            current.status = TaskStatus::Open;
+            current.owner = None;
+        }
+        ProgressEvent::Progress => {}
+    }
+    if event != ProgressEvent::Progress {
+        current.updated_at = Some(now_ts);
+    }
+    let task = current.clone();
+    if event != ProgressEvent::Progress {
+        save_tasks_unlocked(root, &items)?;
+    }
     Ok(ProgressOutcome {
-        task: updated,
+        task,
         entry,
-        started,
+        started: event == ProgressEvent::Start,
     })
 }
 
@@ -1745,14 +1739,14 @@ mod tests {
             Some("codex"),
             Some("start auth refactor".into()),
             Some(anchor1.clone()),
-            false,
+            ProgressEvent::Start,
             Some("sam"),
         )
         .unwrap();
         assert_eq!(p1.task.status, TaskStatus::InProgress);
         assert_eq!(p1.task.owner.as_deref(), Some("codex"));
         assert!(p1.started);
-        assert_eq!(p1.entry.event, ProgressEvent::Progress);
+        assert_eq!(p1.entry.event, ProgressEvent::Start);
         assert_eq!(p1.entry.anchor, Some(anchor1.clone()));
         // Cross-project progress is rejected
         assert!(record_progress(
@@ -1761,7 +1755,7 @@ mod tests {
             Some("codex"),
             None,
             None,
-            false,
+            ProgressEvent::Start,
             Some("other")
         )
         .is_err());
@@ -1774,7 +1768,7 @@ mod tests {
             Some("codex"),
             Some("migrated middleware\nleft unit tests".into()),
             None,
-            false,
+            ProgressEvent::Progress,
             Some("sam"),
         )
         .unwrap();
@@ -1788,7 +1782,7 @@ mod tests {
             Some("codex"),
             Some("pausing for hotfix".into()),
             None,
-            true,
+            ProgressEvent::Release,
             Some("sam"),
         )
         .unwrap();
@@ -1796,14 +1790,10 @@ mod tests {
         assert_eq!(r1.task.owner, None);
         assert_eq!(r1.entry.event, ProgressEvent::Release);
 
-        // Releasing an open task fails
-        assert!(
-            record_progress(&dir, &t1.id, Some("codex"), None, None, true, Some("sam")).is_err()
-        );
-
         // Progress log kept all 3 entries intact
         let entries = load_progress(&dir, &t1.id).unwrap();
         assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].event, ProgressEvent::Start);
         assert_eq!(entries[0].note.as_deref(), Some("start auth refactor"));
         assert_eq!(entries[0].anchor, Some(anchor1));
         assert_eq!(
@@ -1819,8 +1809,16 @@ mod tests {
         let stored_att = store_attachment(&dir, &src_att, 1024 * 1024).unwrap();
         assert_eq!(stored_att.name, "preview.png");
 
-        let p3 =
-            record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).unwrap();
+        let p3 = record_progress(
+            &dir,
+            &t1.id,
+            Some("codex"),
+            None,
+            None,
+            ProgressEvent::Start,
+            Some("sam"),
+        )
+        .unwrap();
         assert!(p3.started);
         assert_eq!(p3.task.status, TaskStatus::InProgress);
 
@@ -1857,9 +1855,16 @@ mod tests {
         assert_eq!(fs::read(&exported[0]).unwrap(), b"\x89PNGfake-image-bytes");
 
         // Closed task rejects new progress
-        assert!(
-            record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).is_err()
-        );
+        assert!(record_progress(
+            &dir,
+            &t1.id,
+            Some("codex"),
+            None,
+            None,
+            ProgressEvent::Start,
+            Some("sam")
+        )
+        .is_err());
 
         // Closing an already-closed task does not duplicate the auto-reply
         let before = load_tasks(&dir).unwrap().len();
@@ -1934,7 +1939,7 @@ mod tests {
             Some("worker-b"),
             Some("checking".into()),
             None,
-            false,
+            ProgressEvent::Start,
             Some("b"),
         )
         .unwrap();

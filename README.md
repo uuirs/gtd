@@ -9,13 +9,13 @@ cargo install --path . --locked  # from a checkout
 gtd --version
 ```
 
-After v0.1.0 is published, use `cargo install gtd --version 0.1.0 --locked` or run `sh install.sh` from a checkout for a prebuilt macOS or Linux binary. The script verifies SHA-256 and installs to `~/.local/bin` by default. Run `gtd --help` for commands or `gtd progress --help` for examples. Append `--json` for machine-readable output.
+After v0.1.0 is published, use `cargo install gtd --version 0.1.0 --locked` or run `sh install.sh` from a checkout for a prebuilt macOS or Linux binary. The script verifies SHA-256 and installs to `~/.local/bin` by default. Run `gtd --help` for commands or `gtd update --help` for examples. Append `--json` for machine-readable output.
 
 ## Connect an agent
 
 Give the agent access to `gtd` on PATH and run it in the project directory. Sessions need the same workspace (default `~/.gtd`, configurable with `GTD_ROOT`). Add the following to your project instructions, for example AGENTS.md or CLAUDE.md.
 
-> Run `gtd --json` to find active tasks and `gtd show <id>` to review a request. Start authorized work with `gtd progress <id>`. Before handing off, use `gtd progress <id> --release --stdin` with the result so far and the next check. Close completed work with `gtd close <id> --result "…"`. Use the CLI for all task access.
+> Run `gtd --json` to find active tasks and `gtd show <id>` to review a request. Start authorized work with `gtd update <id> --start`. Append findings with `gtd update <id> "note"`. Keep the current state across sessions. To return work to the open queue, use `gtd update <id> --release --stdin` with the result so far and the next check. Close verified work with `gtd close <id> --result "…"`. Use the CLI for all task access.
 
 ## Pick up unfinished work
 
@@ -25,8 +25,9 @@ A short fix can start and finish in one conversation. Create a task when another
 
 ```sh
 gtd ask "Fix narrow-screen overflow" --body "Verify the sidebar at 320px and 768px."
-gtd progress a3f9c2 "Reproduced at 320px"
-gtd progress a3f9c2 --release "Fixed width breaks tablets. Check grid min-width next."
+gtd update a3f9c2 --start
+gtd update a3f9c2 "Reproduced at 320px"
+gtd update a3f9c2 --release "Fixed width breaks tablets. Check grid min-width next."
 ```
 
 The task is open again. A later session can find it even after many unrelated conversations.
@@ -34,11 +35,22 @@ The task is open again. A later session can find it even after many unrelated co
 ```sh
 gtd
 gtd show a3f9c2
-gtd progress a3f9c2 "Testing the grid fix"
+gtd update a3f9c2 --start "Testing the grid fix"
 gtd close a3f9c2 --result "Verified both widths."
 ```
 
-Use `--stdin` for multiline bodies, progress or results. In Git projects, progress records the revision, branch and dirty state when available. `show` reports subsequent commits and changed files. Use `--release` for unfinished work. Both `close --blocked` and `close --reject` are terminal.
+Use `--stdin` for multiline bodies, progress or results. In Git projects, progress records the revision, branch and dirty state when available. `show` reports subsequent commits and changed files. Updates are append-only.
+
+| Command | Effect |
+| --- | --- |
+| `update <id> "note"` | Append to an open or in-progress task. Preserve status and owner. |
+| `update <id> --start` | Start an open task and set its owner. |
+| `update <id> --release` | Return an in-progress task to open and clear its owner. |
+| `close <id> --result "…"` | Record a verified outcome as done and send requested replies. |
+
+Both flags accept a note. Use one at a time. If the task is already in the requested state, the command only appends a record. `--by` identifies the author. It sets the owner only when starting open work.
+
+Keep unfinished tasks active across sessions. Use `close --blocked` or `close --reject` only when the request ends without completion. All closed tasks are final.
 
 ## Projects
 
@@ -58,7 +70,7 @@ Registration follows symlinks to their real paths. If a saved root becomes a lin
 
 Use `ask --back` only on incoming requests from other projects. Results and clarification questions are both responses. To request more work after receiving a response, use `gtd ask -p <project>` with the full revised requirements.
 
-For local work, keep the same task and record what you learned with `gtd progress <id>`. Use `gtd progress <id> --release "Next check..."` to hand it off. Local tasks cannot request a reply to their own project.
+For local work, keep the same task and record what you learned with `gtd update <id>`. Use `gtd update <id> --release "Next check..."` to hand it off. Local tasks cannot request a reply to their own project.
 
 For a request from another project, send a question back to the direct sender when you need a decision.
 

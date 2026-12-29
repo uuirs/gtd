@@ -11,9 +11,10 @@ Stay in the current project unless explicitly asked to work elsewhere. Never def
 A new session needs no task. Finish small, self-contained work directly. Publish an independently verifiable outcome when coordinating with someone else or leaving unfinished work for later.
 
 - Read `gtd` for active tasks and `gtd show <id>` for details. Verify old notes against current evidence. A request for status or advice does not authorize task changes.
-- When authorized to continue, use `gtd progress <id>` to start. Append useful findings and failed approaches as needed.
-- If stopping mid-task, use `gtd progress <id> --release --stdin`. Include what's done, what remains and the next concrete check. For untracked work, put that context in a new open task's body instead.
-- Close completed work with the result. Keep lasting decisions in project docs. Omit credentials and transcripts.
+- Start authorized work on an open task with `gtd update <id> --start`. For a requested progress update, use `gtd update <id> "note"` or `--stdin`. This appends evidence without changing status or owner. Never start or release a task just to record a note.
+- When pausing, record useful findings, failed approaches and the next concrete check. Keep the current state across sessions. Use `gtd update <id> --release --stdin` only when handing work back to the open queue. For untracked work that needs follow-up, put that context in a new open task's body.
+- Close when the requested outcome is delivered and verified. Use `gtd close <id> --result "…"` with the outcome and supporting evidence. If the original outcome is still pending, keep the task active. Use `--reject` or `--blocked` only for a final refusal or blocker that ends this request. All three outcomes are terminal and may send requested replies.
+- Keep lasting decisions in project docs. Omit credentials and transcripts.
 
 ## Developing gtd
 

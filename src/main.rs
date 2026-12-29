@@ -261,7 +261,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
         "tasks" => cmd_tasks(&opts, &positional[1..], mode),
-        "progress" => cmd_progress(&opts, &positional[1..], mode),
+        "update" => cmd_update(&opts, &positional[1..], mode),
         "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
         other => Err(format!("unknown command '{other}'. Run `gtd --help`.")),
     }
@@ -1151,12 +1151,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     if !progress.is_empty() {
         println!("\nProgress:");
         for e in &progress {
-            let tag = match (e.by.as_deref(), e.event) {
-                (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
-                (None, ProgressEvent::Release) => " (released)".to_string(),
-                (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
-                (None, ProgressEvent::Progress) => String::new(),
-            };
+            let tag = e.heading_meta();
             println!("- `{}`{tag}", e.at);
             if let Some(ref a) = e.anchor {
                 let s = eval_anchor(repo_dir.as_deref(), a);
@@ -1421,12 +1416,12 @@ fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
         .and_then(|e| e.git_dir(&e.path))
 }
 
-fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
     let mut id: Option<String> = None;
     let mut note_parts: Vec<String> = Vec::new();
     let mut use_stdin = false;
     let mut owner: Option<String> = None;
-    let mut release = false;
+    let mut action = ProgressEvent::Progress;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -1439,7 +1434,16 @@ fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<
                 );
             }
             "--stdin" => use_stdin = true,
-            "--release" => release = true,
+            "--start" | "--release" => {
+                if action != ProgressEvent::Progress {
+                    return Err("specify only one of --start or --release".into());
+                }
+                action = if args[idx] == "--start" {
+                    ProgressEvent::Start
+                } else {
+                    ProgressEvent::Release
+                };
+            }
             other if id.is_none() && !other.starts_with('-') => id = Some(other.to_string()),
             other if !other.starts_with('-') => note_parts.push(other.to_string()),
             other => return Err(format!("unexpected argument '{other}'")),
@@ -1448,7 +1452,7 @@ fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<
     }
 
     let id = id.ok_or_else(|| {
-        "usage: gtd progress <id> [note...|--stdin] [--by <label>] [--release]".to_string()
+        "usage: gtd update <id> [note...|--stdin] [--by <label>] [--start|--release]".to_string()
     })?;
     if use_stdin && !note_parts.is_empty() {
         return Err("cannot combine positional note with --stdin".to_string());
@@ -1461,7 +1465,7 @@ fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<
         None
     };
 
-    let scope = resolve_task_scope(opts, mode, "progress")?;
+    let scope = resolve_task_scope(opts, mode, "update")?;
     let target_task = get_task(&opts.root, &id, scope.as_deref())?;
     let repo_dir = repo_dir_for_project(&opts.root, &target_task.project);
     let anchor = repo_dir.as_deref().and_then(capture_anchor);
@@ -1473,7 +1477,7 @@ fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<
         Some(&effective_owner),
         note,
         anchor,
-        release,
+        action,
         scope.as_deref(),
     )?;
 
@@ -1485,7 +1489,7 @@ fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<
             fields.push(("entry".to_string(), outcome.entry.to_json(None)));
         }
         println!("{}", obj.to_pretty_string());
-    } else if release {
+    } else if outcome.entry.event == ProgressEvent::Release {
         println!(
             "Released task `{}` (`@{}`) back to open: {}",
             outcome.task.id, outcome.task.project, outcome.task.title
@@ -1760,7 +1764,7 @@ mod integration_tests {
             .unwrap()
             .is_none());
 
-        // 7. Flat task coordination: ask, tasks, progress, release, close
+        // 7. Flat task coordination: ask, tasks, update, release, close
         run(vec![
             "--root".into(),
             root_str.clone(),
@@ -1805,8 +1809,9 @@ mod integration_tests {
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "progress".into(),
+            "update".into(),
             tid1.clone(),
+            "--start".into(),
             "starting".into(),
             "feature".into(),
             "--by".into(),
@@ -1821,7 +1826,7 @@ mod integration_tests {
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "progress".into(),
+            "update".into(),
             tid1.clone(),
             "halfway".into(),
             "--by".into(),
@@ -1832,7 +1837,7 @@ mod integration_tests {
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "progress".into(),
+            "update".into(),
             tid1.clone(),
             "--release".into(),
             "pausing".into(),
@@ -1849,8 +1854,9 @@ mod integration_tests {
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "progress".into(),
+            "update".into(),
             tid1.clone(),
+            "--start".into(),
             "--by".into(),
             "claude".into(),
         ])

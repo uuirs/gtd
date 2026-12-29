@@ -6,35 +6,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::git_ro::{AnchorSince, CodeAnchor};
 use crate::hash::Sha256;
 use crate::json::JsonValue;
-use crate::time::{
-    format_duration_short, format_rfc3339_utc, now_rfc3339_utc, now_unix_secs, parse_rfc3339_utc,
-};
+use crate::time::now_rfc3339_utc;
 
-static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn generate_claim_token(task_id: &str) -> String {
-    let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut hasher = Sha256::new();
-    hasher.update(format!("{}:{}:{}:{}", std::process::id(), nanos, seq, task_id).as_bytes());
-    hasher.finalize_hex().chars().take(12).collect()
-}
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const HEADER: &str = "# GTD Tasks\n\n\
-<!-- Managed by `gtd`. Atomic claim via lockfile; Git history is the archive. -->\n";
-pub const DEFAULT_CLAIM_TTL_SECS: i64 = 1_800; // 30m
+<!-- Managed by `gtd`. Append-only progress logs live in progress/<id>.md. -->\n";
+const PROGRESS_MARK: &str = "<!-- gtd-progress ";
 pub const MAX_TITLE_CHARS: usize = 256;
+pub const TASK_TEXT_SOFT_LIMIT_BYTES: usize = 4096;
 const STALE_LOCK_AGE_SECS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
     Open,
-    Claimed,
+    InProgress,
     Done,
     Rejected,
     Blocked,
@@ -44,7 +33,7 @@ impl TaskStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             TaskStatus::Open => "open",
-            TaskStatus::Claimed => "claimed",
+            TaskStatus::InProgress => "in_progress",
             TaskStatus::Done => "done",
             TaskStatus::Rejected => "rejected",
             TaskStatus::Blocked => "blocked",
@@ -61,7 +50,7 @@ impl TaskStatus {
     pub fn checkbox(&self) -> &'static str {
         match self {
             TaskStatus::Open => "[ ]",
-            TaskStatus::Claimed => "[@]",
+            TaskStatus::InProgress => "[@]",
             TaskStatus::Done => "[x]",
             TaskStatus::Rejected => "[~]",
             TaskStatus::Blocked => "[?]",
@@ -71,7 +60,7 @@ impl TaskStatus {
     fn marker(&self) -> &'static str {
         match self {
             TaskStatus::Open => "- [ ] ",
-            TaskStatus::Claimed => "- [@] ",
+            TaskStatus::InProgress => "- [@] ",
             TaskStatus::Done => "- [x] ",
             TaskStatus::Rejected => "- [~] ",
             TaskStatus::Blocked => "- [?] ",
@@ -120,6 +109,59 @@ impl AttachmentRef {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressEvent {
+    Progress,
+    Release,
+}
+
+impl ProgressEvent {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProgressEvent::Progress => "progress",
+            ProgressEvent::Release => "release",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressEntry {
+    pub at: String,
+    pub event: ProgressEvent,
+    pub by: Option<String>,
+    pub anchor: Option<CodeAnchor>,
+    pub note: Option<String>,
+}
+
+impl ProgressEntry {
+    pub fn to_json(&self, since: Option<&AnchorSince>) -> JsonValue {
+        let mut fields = vec![
+            ("at", JsonValue::Str(self.at.clone())),
+            ("event", JsonValue::Str(self.event.as_str().to_string())),
+            ("by", JsonValue::opt_str(self.by.as_deref())),
+            ("note", JsonValue::opt_str(self.note.as_deref())),
+            (
+                "anchor",
+                self.anchor
+                    .as_ref()
+                    .map(CodeAnchor::to_json)
+                    .unwrap_or(JsonValue::Null),
+            ),
+        ];
+        if let Some(s) = since {
+            fields.push(("since", s.to_json()));
+        }
+        JsonValue::obj(fields)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgressOutcome {
+    pub task: TaskItem,
+    pub entry: ProgressEntry,
+    pub started: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskItem {
     pub id: String,
@@ -130,8 +172,6 @@ pub struct TaskItem {
     pub updated_at: Option<String>,
     pub project: String,
     pub owner: Option<String>,
-    pub claim_expires_at: Option<String>,
-    pub claim_token: Option<String>,
     pub title: String,
     pub git_head: Option<String>,
     pub reply_to: Vec<String>,
@@ -158,8 +198,6 @@ pub struct ForwardTaskParams {
     pub targets: Vec<String>,
     pub extra_reply_to: Vec<String>,
     pub new_title: Option<String>,
-    pub token: Option<String>,
-    pub force: bool,
     pub scope_project: Option<String>,
 }
 
@@ -168,14 +206,6 @@ pub struct ForwardTaskOutcome {
     pub source_id: String,
     pub source_project: String,
     pub tasks: Vec<TaskItem>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ClaimTaskOutcome {
-    pub task: TaskItem,
-    pub claim_token: String,
-    pub took_over_expired_from: Option<String>,
-    pub renewed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -192,28 +222,9 @@ impl TaskItem {
             .filter(|t| !t.is_empty())
             .unwrap_or(&self.id)
     }
-    pub fn is_claim_expired_at(&self, now_secs: i64) -> bool {
-        if self.status != TaskStatus::Claimed {
-            return false;
-        }
-        self.claim_expires_at
-            .as_deref()
-            .and_then(parse_rfc3339_utc)
-            .map(|exp| now_secs >= exp)
-            .unwrap_or(false)
-    }
-
-    pub fn is_claim_expired(&self) -> bool {
-        self.is_claim_expired_at(now_unix_secs())
-    }
-
-    pub fn is_available_to_claim(&self) -> bool {
-        self.status == TaskStatus::Open || self.is_claim_expired()
-    }
 
     /// Compact summary for `gtd tasks --json` / `gtd forward --json`: omits `body` and `result`.
     pub fn to_summary_json(&self, include_thread: bool) -> JsonValue {
-        let expired = self.is_claim_expired();
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
         if include_thread {
             fields.push((
@@ -228,11 +239,6 @@ impl TaskItem {
             ("updated_at", JsonValue::opt_str(self.updated_at.as_deref())),
             ("project", JsonValue::Str(self.project.clone())),
             ("owner", JsonValue::opt_str(self.owner.as_deref())),
-            (
-                "claim_expires_at",
-                JsonValue::opt_str(self.claim_expires_at.as_deref()),
-            ),
-            ("claim_expired", JsonValue::Bool(expired)),
             ("title", JsonValue::Str(self.title.clone())),
             ("has_body", JsonValue::Bool(self.body.is_some())),
             ("has_result", JsonValue::Bool(self.result.is_some())),
@@ -249,7 +255,6 @@ impl TaskItem {
     }
 
     pub fn to_json(&self, include_thread: bool) -> JsonValue {
-        let expired = self.is_claim_expired();
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
         if include_thread {
             fields.push((
@@ -264,11 +269,6 @@ impl TaskItem {
             ("updated_at", JsonValue::opt_str(self.updated_at.as_deref())),
             ("project", JsonValue::Str(self.project.clone())),
             ("owner", JsonValue::opt_str(self.owner.as_deref())),
-            (
-                "claim_expires_at",
-                JsonValue::opt_str(self.claim_expires_at.as_deref()),
-            ),
-            ("claim_expired", JsonValue::Bool(expired)),
             ("title", JsonValue::Str(self.title.clone())),
             ("body", JsonValue::opt_str(self.body.as_deref())),
             ("result", JsonValue::opt_str(self.result.as_deref())),
@@ -290,9 +290,8 @@ impl TaskItem {
     }
 
     fn format_entry(&self) -> String {
-        let claim_tag = match (&self.status, &self.owner) {
-            (TaskStatus::Claimed, Some(o)) if !o.is_empty() => format!(" [claimed:{o}]"),
-            (TaskStatus::Claimed, _) => " [claimed:agent]".to_string(),
+        let owner_tag = match (&self.status, &self.owner) {
+            (TaskStatus::InProgress, Some(o)) if !o.is_empty() => format!(" [by:{o}]"),
             _ => String::new(),
         };
         let mut out = format!(
@@ -301,7 +300,7 @@ impl TaskItem {
             self.id,
             self.date,
             self.project,
-            claim_tag,
+            owner_tag,
             self.title
         );
         if let Some(th) = self
@@ -316,14 +315,6 @@ impl TaskItem {
         }
         if let Some(ts) = self.updated_at.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  updated_at: `{ts}`\n"));
-        }
-        if self.status == TaskStatus::Claimed {
-            if let Some(exp) = self.claim_expires_at.as_deref().filter(|s| !s.is_empty()) {
-                out.push_str(&format!("  claim_expires_at: `{exp}`\n"));
-            }
-            if let Some(tok) = self.claim_token.as_deref().filter(|s| !s.is_empty()) {
-                out.push_str(&format!("  claim_token: `{tok}`\n"));
-            }
         }
         if let Some(head) = self.git_head.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  git: `{head}`\n"));
@@ -548,13 +539,60 @@ pub fn prune_orphan_attachments(root: &Path, dry_run: bool) -> Result<usize, Str
     Ok(pruned)
 }
 
+pub fn progress_dir(root: &Path) -> PathBuf {
+    root.join("progress")
+}
+
+pub fn progress_path(root: &Path, id: &str) -> PathBuf {
+    progress_dir(root).join(format!("{}.md", id.to_ascii_lowercase()))
+}
+
+/// Removes progress logs not referenced by any task in `TASKS.md`.
+pub fn prune_orphan_progress(root: &Path, dry_run: bool) -> Result<usize, String> {
+    let dir = progress_dir(root);
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let items = load_tasks(root)?;
+    let referenced: HashSet<String> = items
+        .iter()
+        .map(|it| it.id.to_ascii_lowercase())
+        .collect();
+    let mut pruned = 0usize;
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Ok(0);
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if fname.starts_with('.') {
+            continue;
+        }
+        let Some(stem) = fname.strip_suffix(".md") else {
+            continue;
+        };
+        if !referenced.contains(&stem.to_ascii_lowercase()) {
+            if !dry_run {
+                let _ = fs::remove_file(&path);
+            }
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TaskCounts {
     pub open: usize,
-    pub claimed: usize,
+    pub in_progress: usize,
 }
 
-pub fn tasks_path(root: &Path) -> PathBuf {
+fn tasks_path(root: &Path) -> PathBuf {
     root.join("TASKS.md")
 }
 
@@ -636,7 +674,7 @@ fn save_tasks_unlocked(root: &Path, items: &[TaskItem]) -> Result<PathBuf, Strin
 
 fn generate_task_id(items: &[TaskItem], project: &str, title: &str) -> String {
     loop {
-        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -745,6 +783,15 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
         }
     });
     let body = normalize_optional_text(params.body);
+    if let Some(ref text) = body {
+        if text.len() > TASK_TEXT_SOFT_LIMIT_BYTES {
+            eprintln!(
+                "warning: task body is {} bytes (recommended <= {} bytes); keep TASKS.md lightweight and use `--attach` for large payloads",
+                text.len(),
+                TASK_TEXT_SOFT_LIMIT_BYTES
+            );
+        }
+    }
 
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
@@ -760,8 +807,6 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
         updated_at: Some(now_ts),
         project: params.project,
         owner: None,
-        claim_expires_at: None,
-        claim_token: None,
         title: trimmed,
         git_head,
         reply_to,
@@ -775,170 +820,252 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
     Ok(item)
 }
 
-/// Atomic claim:
-/// - `open -> claimed`: issues a new lease token.
-/// - `claimed` with matching `token`: renews lease (updating TTL) and rotates to a new token.
-/// - `claimed` when expired (or `force`): takes over and issues a new token.
-/// - `claimed` without valid token (and not expired, not `force`): fails.
-pub fn claim_task(
-    root: &Path,
-    id: &str,
-    owner: &str,
-    force: bool,
-    ttl_secs: Option<i64>,
-    token: Option<&str>,
-    scope_project: Option<&str>,
-) -> Result<ClaimTaskOutcome, String> {
-    let now = now_unix_secs();
-    let effective_ttl = ttl_secs.unwrap_or(DEFAULT_CLAIM_TTL_SECS);
-    let expires_at = Some(format_rfc3339_utc(now + effective_ttl));
-    let sanitized_owner = sanitize_owner(owner);
-    let _lock = TaskLock::acquire(root)?;
-    let mut items = load_tasks(root)?;
-    let item = items
-        .iter_mut()
-        .find(|it| ids_match(&it.id, id))
-        .ok_or_else(|| format!("task '{id}' not found"))?;
-    if let Some(proj) = scope_project {
-        if item.project != proj {
-            return Err(format!("task '{id}' not found"));
-        }
+fn format_progress_marker(entry: &ProgressEntry) -> String {
+    let mut s = format!(
+        "{}at={} event={}",
+        PROGRESS_MARK,
+        entry.at,
+        entry.event.as_str()
+    );
+    if let Some(ref by) = entry.by {
+        let safe = sanitize_owner(by);
+        s.push_str(" by=");
+        s.push_str(&safe);
     }
-
-    let mut took_over_expired_from = None;
-    let mut renewed = false;
-    let new_token = generate_claim_token(&item.id);
-
-    match item.status {
-        s @ (TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked) => {
-            return Err(format!("task '{}' is already {}", item.id, s.as_str()));
-        }
-        TaskStatus::Open => {
-            if token.is_some() {
-                return Err(format!(
-                    "task '{}' is not claimed; omit --token to claim it",
-                    item.id
-                ));
-            }
-            item.status = TaskStatus::Claimed;
-            item.owner = Some(sanitized_owner);
-            item.claim_expires_at = expires_at;
-            item.claim_token = Some(new_token.clone());
-        }
-        TaskStatus::Claimed => {
-            if let Some(provided) = token {
-                if item.claim_token.as_deref() == Some(provided) {
-                    renewed = true;
-                    item.claim_expires_at = expires_at;
-                    item.claim_token = Some(new_token.clone());
-                } else {
-                    return Err(format!(
-                        "invalid or stale claim token for task '{}'",
-                        item.id
-                    ));
-                }
-            } else if force {
-                item.owner = Some(sanitized_owner);
-                item.claim_expires_at = expires_at;
-                item.claim_token = Some(new_token.clone());
-            } else if item.is_claim_expired_at(now) {
-                took_over_expired_from = item.owner.clone().or_else(|| Some("unknown".to_string()));
-                item.owner = Some(sanitized_owner);
-                item.claim_expires_at = expires_at;
-                item.claim_token = Some(new_token.clone());
-            } else {
-                let current = item.owner.as_deref().unwrap_or("unknown");
-                if let Some(exp_str) = item.claim_expires_at.as_deref() {
-                    if let Some(exp_secs) = parse_rfc3339_utc(exp_str) {
-                        let rem = format_duration_short((exp_secs - now).max(1));
-                        return Err(format!(
-                            "task '{}' is already claimed by '{}' (expires in {rem} at {exp_str}; pass --token to renew or --force to take over)",
-                            item.id, current
-                        ));
-                    }
-                }
-                return Err(format!(
-                    "task '{}' is already claimed by '{}' (pass --token to renew or --force to take over)",
-                    item.id, current
-                ));
-            }
-        }
+    if let Some(ref anchor) = entry.anchor {
+        s.push_str(&anchor.format_attrs());
     }
-    item.updated_at = Some(now_rfc3339_utc());
-    let updated = item.clone();
-    save_tasks_unlocked(root, &items)?;
-    Ok(ClaimTaskOutcome {
-        task: updated,
-        claim_token: new_token,
-        took_over_expired_from,
-        renewed,
-    })
+    s.push_str(" -->");
+    s
 }
 
-/// Voluntary release: transitions `claimed -> open`.
-/// Requires matching `token` if the claim is active (not expired) and has a token, unless `force`.
-pub fn release_task(
+fn parse_progress_marker(meta_line: &str) -> Option<(String, ProgressEvent, Option<String>, Option<CodeAnchor>)> {
+    let inner = meta_line.trim().strip_suffix("-->")?.trim();
+    let mut at = None;
+    let mut event = ProgressEvent::Progress;
+    let mut by = None;
+    let tokens: Vec<&str> = inner.split_ascii_whitespace().collect();
+    for &tok in &tokens {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "at" if !v.is_empty() => at = Some(v.to_string()),
+                "event" => match v {
+                    "release" => event = ProgressEvent::Release,
+                    _ => event = ProgressEvent::Progress,
+                },
+                "by" if !v.is_empty() => by = Some(v.to_string()),
+                _ => {}
+            }
+        }
+    }
+    let at = at?;
+    let anchor = CodeAnchor::parse_attrs(tokens.into_iter());
+    Some((at, event, by, anchor))
+}
+
+/// Loads append-only progress entries from `progress/<id>.md`.
+pub fn load_progress(root: &Path, id: &str) -> Result<Vec<ProgressEntry>, String> {
+    let path = progress_path(root, id);
+    let content = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("failed to read progress log: {e}")),
+    };
+    let mut out = Vec::new();
+    let mut parts = content.split(PROGRESS_MARK);
+    let _preamble = parts.next();
+    for part in parts {
+        let Some((meta, rest)) = part.split_once('\n') else {
+            continue;
+        };
+        let Some((at, event, by, anchor)) = parse_progress_marker(meta) else {
+            continue;
+        };
+        let rest_trimmed = rest.trim_end();
+        let body = if rest_trimmed.starts_with("## ") {
+            rest_trimmed
+                .split_once('\n')
+                .map(|(_, b)| b.trim_start_matches('\n'))
+                .unwrap_or("")
+        } else {
+            rest_trimmed
+        };
+        let note = if body.trim().is_empty() {
+            None
+        } else {
+            Some(body.to_string())
+        };
+        out.push(ProgressEntry {
+            at,
+            event,
+            by,
+            anchor,
+            note,
+        });
+    }
+    Ok(out)
+}
+
+fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result<(), String> {
+    let dir = progress_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create progress dir: {e}"))?;
+    let path = progress_path(root, id);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("failed to open progress log: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("timed out waiting for progress log lock".to_string());
+            }
+            Err(e) => return Err(format!("failed to lock progress log: {e}")),
+        }
+    }
+    let marker = format_progress_marker(entry);
+    let heading_meta = match (entry.by.as_deref(), entry.event) {
+        (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
+        (None, ProgressEvent::Release) => " (released)".to_string(),
+        (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
+        (None, ProgressEvent::Progress) => String::new(),
+    };
+    let mut chunk = format!("\n{marker}\n## {}{heading_meta}\n", entry.at);
+    if let Some(ref note) = entry.note {
+        chunk.push('\n');
+        chunk.push_str(note);
+        chunk.push('\n');
+    }
+    file.write_all(chunk.as_bytes())
+        .and_then(|_| file.sync_data())
+        .map_err(|e| format!("failed to append progress log: {e}"))?;
+    Ok(())
+}
+
+/// Append-only progress reporting:
+/// - `release == false`:
+///   - `open -> in_progress`: appends to `progress/<id>.md` and transitions status in `TASKS.md`.
+///   - `in_progress`: appends to `progress/<id>.md` ONLY (does not rewrite `TASKS.md`).
+/// - `release == true`:
+///   - `in_progress -> open`: appends a release entry to `progress/<id>.md` (preserving history)
+///     and transitions status back to `open` in `TASKS.md`.
+pub fn record_progress(
     root: &Path,
     id: &str,
-    token: Option<&str>,
-    force: bool,
+    owner: Option<&str>,
+    note: Option<String>,
+    anchor: Option<CodeAnchor>,
+    release: bool,
     scope_project: Option<&str>,
-) -> Result<TaskItem, String> {
-    let now = now_unix_secs();
+) -> Result<ProgressOutcome, String> {
+    let cleaned_note = normalize_optional_text(note);
+    if cleaned_note
+        .as_deref()
+        .is_some_and(|s| s.contains(PROGRESS_MARK) || s.contains('\0'))
+    {
+        return Err("invalid progress note: contains NUL or reserved entry marker".to_string());
+    }
+
+    let current = get_task(root, id, scope_project)?;
+    if current.status.is_closed() {
+        return Err(format!(
+            "task '{}' is already {}",
+            current.id,
+            current.status.as_str()
+        ));
+    }
+    if release && current.status == TaskStatus::Open {
+        return Err(format!("task '{}' is not in progress", current.id));
+    }
+
+    let sanitized_owner = owner.map(sanitize_owner);
+    let now_ts = now_rfc3339_utc();
+    let entry = ProgressEntry {
+        at: now_ts.clone(),
+        event: if release {
+            ProgressEvent::Release
+        } else {
+            ProgressEvent::Progress
+        },
+        by: sanitized_owner.clone(),
+        anchor,
+        note: cleaned_note,
+    };
+
+    // Always append to progress/<id>.md first so progress history is preserved even on failure.
+    append_progress_entry(root, &current.id, &entry)?;
+
+    // For an already in-progress task (non-release), do NOT touch TASKS.md.
+    if !release && current.status == TaskStatus::InProgress {
+        return Ok(ProgressOutcome {
+            task: current,
+            entry,
+            started: false,
+        });
+    }
+
+    // State transition (open -> in_progress, or in_progress -> open on release): update TASKS.md.
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
     let item = items
         .iter_mut()
-        .find(|it| ids_match(&it.id, id))
-        .ok_or_else(|| format!("task '{id}' not found"))?;
-    if let Some(proj) = scope_project {
-        if item.project != proj {
-            return Err(format!("task '{id}' not found"));
-        }
+        .find(|it| ids_match(&it.id, &current.id))
+        .ok_or_else(|| format!("task '{}' not found", current.id))?;
+    if item.status.is_closed() {
+        return Err(format!(
+            "task '{}' is already {}",
+            item.id,
+            item.status.as_str()
+        ));
     }
-
-    match item.status {
-        s @ (TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked) => {
-            return Err(format!("task '{}' is already {}", item.id, s.as_str()));
+    let started = if release {
+        item.status = TaskStatus::Open;
+        item.owner = None;
+        false
+    } else {
+        let was_open = item.status == TaskStatus::Open;
+        item.status = TaskStatus::InProgress;
+        if let Some(who) = sanitized_owner {
+            item.owner = Some(who);
         }
-        TaskStatus::Open => {
-            return Err(format!("task '{}' is not claimed", item.id));
-        }
-        TaskStatus::Claimed => {
-            if !force && !item.is_claim_expired_at(now) && token != item.claim_token.as_deref() {
-                return Err(format!(
-                    "task '{}' is claimed; pass --token <token> to release (or --force)",
-                    item.id
-                ));
-            }
-            item.status = TaskStatus::Open;
-            item.owner = None;
-            item.claim_expires_at = None;
-            item.claim_token = None;
-            item.updated_at = Some(now_rfc3339_utc());
-        }
-    }
+        was_open
+    };
+    item.updated_at = Some(now_ts);
     let updated = item.clone();
     save_tasks_unlocked(root, &items)?;
-    Ok(updated)
+    Ok(ProgressOutcome {
+        task: updated,
+        entry,
+        started,
+    })
 }
 
 /// Close a task with a resolution (`done`, `rejected`, or `blocked`), optionally recording a
 /// result summary and attachments, and if `reply_to` is set, atomically appending an open reply
 /// task for each subscriber (inheriting `thread_id`).
-/// Requires matching `token` if the task is actively claimed, unless `force`.
 pub fn close_task(
     root: &Path,
     id: &str,
     resolution: CloseResolution,
     result: Option<String>,
     result_attachments: Vec<AttachmentRef>,
-    token: Option<&str>,
-    force: bool,
     scope_project: Option<&str>,
 ) -> Result<CloseTaskOutcome, String> {
-    let now = now_unix_secs();
     let cleaned_result = normalize_optional_text(result);
+    if let Some(ref text) = cleaned_result {
+        if text.len() > TASK_TEXT_SOFT_LIMIT_BYTES {
+            eprintln!(
+                "warning: task result is {} bytes (recommended <= {} bytes); keep TASKS.md lightweight and use `--attach` for large payloads",
+                text.len(),
+                TASK_TEXT_SOFT_LIMIT_BYTES
+            );
+        }
+    }
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
     let pos = items
@@ -951,23 +1078,10 @@ pub fn close_task(
         }
     }
 
-    if items[pos].status == TaskStatus::Claimed
-        && !force
-        && !items[pos].is_claim_expired_at(now)
-        && token != items[pos].claim_token.as_deref()
-    {
-        return Err(format!(
-            "task '{}' is claimed; pass --token <token> to close (or --force)",
-            items[pos].id
-        ));
-    }
-
     let was_closed = items[pos].status.is_closed();
     let now_ts = now_rfc3339_utc();
     items[pos].status = resolution.to_status();
     items[pos].owner = None;
-    items[pos].claim_expires_at = None;
-    items[pos].claim_token = None;
     items[pos].updated_at = Some(now_ts.clone());
     if cleaned_result.is_some() {
         items[pos].result = cleaned_result.clone();
@@ -1005,8 +1119,6 @@ pub fn close_task(
                 updated_at: Some(now_ts.clone()),
                 project: target_proj.clone(),
                 owner: None,
-                claim_expires_at: None,
-                claim_token: None,
                 title: reply_title.clone(),
                 git_head: None,
                 reply_to: Vec::new(),
@@ -1058,7 +1170,6 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         None => None,
     };
 
-    let now = now_unix_secs();
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
     let pos = items
@@ -1076,16 +1187,6 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             "cannot forward closed task '{}' ({})",
             items[pos].id,
             items[pos].status.as_str()
-        ));
-    }
-    if items[pos].status == TaskStatus::Claimed
-        && !params.force
-        && !items[pos].is_claim_expired_at(now)
-        && params.token.as_deref() != items[pos].claim_token.as_deref()
-    {
-        return Err(format!(
-            "task '{}' is claimed; pass --token <token> to forward (or --force)",
-            items[pos].id
         ));
     }
 
@@ -1112,8 +1213,6 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         item.project = target.clone();
         item.status = TaskStatus::Open;
         item.owner = None;
-        item.claim_expires_at = None;
-        item.claim_token = None;
         item.updated_at = Some(now_ts);
         if let Some(t) = cleaned_title {
             item.title = t;
@@ -1151,8 +1250,6 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             updated_at: Some(now_ts.clone()),
             project: target,
             owner: None,
-            claim_expires_at: None,
-            claim_token: None,
             title: effective_title.clone(),
             git_head: src.git_head.clone(),
             reply_to: target_reply_to,
@@ -1174,14 +1271,12 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
 }
 
 pub fn counts_by_project(items: &[TaskItem]) -> BTreeMap<String, TaskCounts> {
-    let now = now_unix_secs();
     let mut map: BTreeMap<String, TaskCounts> = BTreeMap::new();
     for item in items {
         let entry = map.entry(item.project.clone()).or_default();
         match item.status {
             TaskStatus::Open => entry.open += 1,
-            TaskStatus::Claimed if item.is_claim_expired_at(now) => entry.open += 1,
-            TaskStatus::Claimed => entry.claimed += 1,
+            TaskStatus::InProgress => entry.in_progress += 1,
             TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Blocked => {}
         }
     }
@@ -1253,24 +1348,6 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
                         current.updated_at = Some(parsed);
                     }
                     continue;
-                } else if let Some(val) = indented.strip_prefix("claim_expires_at:") {
-                    let v = val.trim();
-                    let parsed = parse_backtick_token(v)
-                        .map(|(tok, _)| tok.to_string())
-                        .unwrap_or_else(|| v.to_string());
-                    if !parsed.is_empty() {
-                        current.claim_expires_at = Some(parsed);
-                    }
-                    continue;
-                } else if let Some(val) = indented.strip_prefix("claim_token:") {
-                    let v = val.trim();
-                    let parsed = parse_backtick_token(v)
-                        .map(|(tok, _)| tok.to_string())
-                        .unwrap_or_else(|| v.to_string());
-                    if !parsed.is_empty() {
-                        current.claim_token = Some(parsed);
-                    }
-                    continue;
                 } else if let Some(val) = indented.strip_prefix("git:") {
                     let v = val.trim();
                     let parsed = parse_backtick_token(v)
@@ -1318,7 +1395,7 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
         let (status, rest) = if let Some(r) = trimmed.strip_prefix("- [ ] ") {
             (TaskStatus::Open, r.trim())
         } else if let Some(r) = trimmed.strip_prefix("- [@] ") {
-            (TaskStatus::Claimed, r.trim())
+            (TaskStatus::InProgress, r.trim())
         } else if let Some(r) = trimmed.strip_prefix("- [x] ") {
             (TaskStatus::Done, r.trim())
         } else if let Some(r) = trimmed.strip_prefix("- [X] ") {
@@ -1355,10 +1432,10 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             ("global".to_string(), after_date)
         };
 
-        let (owner, title) = if let Some(rest_claim) = after_proj.strip_prefix("[claimed:") {
-            if let Some(end) = rest_claim.find(']') {
-                let who = rest_claim[..end].trim().to_string();
-                let title = rest_claim[end + 1..].trim().to_string();
+        let (owner, title) = if let Some(rest_by) = after_proj.strip_prefix("[by:") {
+            if let Some(end) = rest_by.find(']') {
+                let who = rest_by[..end].trim().to_string();
+                let title = rest_by[end + 1..].trim().to_string();
                 (if who.is_empty() { None } else { Some(who) }, title)
             } else {
                 (None, after_proj.to_string())
@@ -1376,8 +1453,6 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             updated_at: None,
             project,
             owner,
-            claim_expires_at: None,
-            claim_token: None,
             title,
             git_head: None,
             reply_to: Vec::new(),
@@ -1520,106 +1595,95 @@ mod tests {
         assert_eq!(fetched.body.as_deref(), Some("line 1\n\nline 2"));
         assert!(get_task(&dir, &t1.id, Some("other")).is_err());
 
-        // Claim t1 with default TTL issues a lease token; renewing requires token and rotates to a new token
-        let c1 = claim_task(&dir, &t1.id, "codex", false, None, None, Some("sam")).unwrap();
-        assert_eq!(c1.task.status, TaskStatus::Claimed);
-        assert_eq!(c1.task.owner.as_deref(), Some("codex"));
-        assert!(!c1.renewed);
-        assert!(c1.task.claim_expires_at.is_some());
-        assert!(!c1.task.is_claim_expired());
-        // Cross-project claim is rejected
-        assert!(claim_task(&dir, &t1.id, "codex", true, None, None, Some("other")).is_err());
-        // Same owner without token is STILL rejected (no accidental collision!)
-        let err_msg = claim_task(&dir, &t1.id, "codex", false, None, None, Some("sam")).unwrap_err();
-        assert!(err_msg.contains("expires in"));
-        // Renew with valid token succeeds and rotates token (old token becomes invalid)
-        let c1_renew = claim_task(
+        // Progress on t1: open -> in_progress, appends to progress/<id>.md
+        let anchor1 = CodeAnchor {
+            head: Some("11111112222222".into()),
+            branch: Some("main".into()),
+            dirty: Some(false),
+        };
+        let p1 = record_progress(
             &dir,
             &t1.id,
-            "codex",
+            Some("codex"),
+            Some("start auth refactor".into()),
+            Some(anchor1.clone()),
             false,
-            Some(3600),
-            Some(&c1.claim_token),
             Some("sam"),
         )
         .unwrap();
-        assert!(c1_renew.renewed);
-        assert_ne!(c1_renew.claim_token, c1.claim_token);
-        assert!(claim_task(
+        assert_eq!(p1.task.status, TaskStatus::InProgress);
+        assert_eq!(p1.task.owner.as_deref(), Some("codex"));
+        assert!(p1.started);
+        assert_eq!(p1.entry.event, ProgressEvent::Progress);
+        assert_eq!(p1.entry.anchor, Some(anchor1.clone()));
+        // Cross-project progress is rejected
+        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("other")).is_err());
+
+        // Second progress entry on in_progress task appends to progress/<id>.md without rewriting TASKS.md
+        let tasks_before = fs::read_to_string(tasks_path(&dir)).unwrap();
+        let p2 = record_progress(
             &dir,
             &t1.id,
-            "codex",
+            Some("codex"),
+            Some("migrated middleware\nleft unit tests".into()),
+            None,
             false,
-            Some(3600),
-            Some(&c1.claim_token),
             Some("sam"),
         )
-        .is_err());
-        // Force takeover rotates token again and applies default TTL
-        let c1_takeover = claim_task(&dir, &t1.id, "claude", true, None, None, Some("sam")).unwrap();
-        assert_eq!(c1_takeover.task.owner.as_deref(), Some("claude"));
-        assert!(c1_takeover.task.claim_expires_at.is_some());
-        assert_ne!(c1_takeover.claim_token, c1_renew.claim_token);
+        .unwrap();
+        assert!(!p2.started);
+        assert_eq!(fs::read_to_string(tasks_path(&dir)).unwrap(), tasks_before);
 
-        // Expired TTL claim can be taken over automatically without --force
-        claim_task(&dir, &t3.id, "codex", false, Some(-10), None, Some("sam")).unwrap();
-        let expired_item = get_task(&dir, &t3.id, Some("sam")).unwrap();
-        assert!(expired_item.is_claim_expired());
-        assert!(expired_item.is_available_to_claim());
-        let auto_takeover =
-            claim_task(&dir, &t3.id, "gemini", false, Some(600), None, Some("sam")).unwrap();
+        // Release transitions in_progress -> open AND preserves progress/<id>.md by appending release entry
+        let r1 = record_progress(
+            &dir,
+            &t1.id,
+            Some("codex"),
+            Some("pausing for hotfix".into()),
+            None,
+            true,
+            Some("sam"),
+        )
+        .unwrap();
+        assert_eq!(r1.task.status, TaskStatus::Open);
+        assert_eq!(r1.task.owner, None);
+        assert_eq!(r1.entry.event, ProgressEvent::Release);
+
+        // Releasing an open task fails
+        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, true, Some("sam")).is_err());
+
+        // Progress log kept all 3 entries intact
+        let entries = load_progress(&dir, &t1.id).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].note.as_deref(), Some("start auth refactor"));
+        assert_eq!(entries[0].anchor, Some(anchor1));
         assert_eq!(
-            auto_takeover.took_over_expired_from.as_deref(),
-            Some("codex")
+            entries[1].note.as_deref(),
+            Some("migrated middleware\nleft unit tests")
         );
-        assert_eq!(auto_takeover.task.owner.as_deref(), Some("gemini"));
-        // Release requires valid token (unless --force)
-        assert!(release_task(&dir, &t3.id, None, false, Some("sam")).is_err());
-        release_task(
-            &dir,
-            &t3.id,
-            Some(&auto_takeover.claim_token),
-            false,
-            Some("sam"),
-        )
-        .unwrap();
+        assert_eq!(entries[2].event, ProgressEvent::Release);
+        assert_eq!(entries[2].note.as_deref(), Some("pausing for hotfix"));
 
-        // Release t1 with token -> open again
-        let r1 = release_task(
-            &dir,
-            &t1.id,
-            Some(&c1_takeover.claim_token),
-            false,
-            Some("sam"),
-        )
-        .unwrap();
-        assert_eq!(r1.status, TaskStatus::Open);
-        assert_eq!(r1.owner, None);
-        assert_eq!(r1.claim_expires_at, None);
-        assert_eq!(r1.claim_token, None);
-
-        // Claim and complete -> requires token, records result & attachments, and auto-replies to @host
+        // Resume progress and close -> no token required, records result & attachments, auto-replies to @host
         let src_att = dir.join("preview.png");
         fs::write(&src_att, b"\x89PNGfake-image-bytes").unwrap();
         let stored_att = store_attachment(&dir, &src_att, 1024 * 1024).unwrap();
         assert_eq!(stored_att.name, "preview.png");
 
-        let c1_final = claim_task(&dir, &t1.id, "codex", false, Some(600), None, Some("sam")).unwrap();
-        assert!(close_task(&dir, &t1.id, CloseResolution::Done, Some("x".into()), Vec::new(), None, false, Some("sam")).is_err());
+        let p3 = record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).unwrap();
+        assert!(p3.started);
+        assert_eq!(p3.task.status, TaskStatus::InProgress);
+
         let outcome = close_task(
             &dir,
             &t1.id,
             CloseResolution::Done,
             Some("exported staticIcon(id:)".into()),
             vec![stored_att],
-            Some(&c1_final.claim_token),
-            false,
             Some("sam"),
         )
         .unwrap();
         assert_eq!(outcome.task.status, TaskStatus::Done);
-        assert_eq!(outcome.task.claim_expires_at, None);
-        assert_eq!(outcome.task.claim_token, None);
         assert_eq!(
             outcome.task.result.as_deref(),
             Some("exported staticIcon(id:)")
@@ -1642,33 +1706,43 @@ mod tests {
         assert_eq!(exported.len(), 1);
         assert_eq!(fs::read(&exported[0]).unwrap(), b"\x89PNGfake-image-bytes");
 
-        assert!(claim_task(&dir, &t1.id, "codex", true, None, None, Some("sam")).is_err());
+        // Closed task rejects new progress
+        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).is_err());
 
         // Closing an already-closed task does not duplicate the auto-reply
-        let repeat = close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), None, false, Some("sam")).unwrap();
+        let repeat = close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), Some("sam")).unwrap();
         assert!(repeat.reply_tasks.is_empty());
 
-        // Counts only include open & claimed
+        // Orphan progress log pruning
+        let orphan_path = progress_path(&dir, "deadbe");
+        fs::write(&orphan_path, "orphan").unwrap();
+        assert_eq!(prune_orphan_progress(&dir, true).unwrap(), 1);
+        assert!(orphan_path.exists());
+        assert_eq!(prune_orphan_progress(&dir, false).unwrap(), 1);
+        assert!(!orphan_path.exists());
+        assert!(progress_path(&dir, &t1.id).exists());
+
+        // Counts only include open & in_progress
         let counts = counts_by_project(&load_tasks(&dir).unwrap());
         assert_eq!(
             counts.get("sam"),
             Some(&TaskCounts {
                 open: 1,
-                claimed: 0
+                in_progress: 0
             })
         );
         assert_eq!(
             counts.get("global"),
             Some(&TaskCounts {
                 open: 1,
-                claimed: 0
+                in_progress: 0
             })
         );
         assert_eq!(
             counts.get("host"),
             Some(&TaskCounts {
                 open: 1,
-                claimed: 0
+                in_progress: 0
             })
         );
 
@@ -1685,7 +1759,7 @@ mod tests {
         fs::write(&att_src, b"openapi-spec-content").unwrap();
         let att = store_attachment(&dir, &att_src, 1024 * 1024).unwrap();
 
-        // 1. A adds task to B with --reply (reply_to = [A]). B claims it, then forwards to C with --token (transparent: reply_to stays [A]).
+        // 1. A adds task to B with --reply (reply_to = [A]). B starts progress, then forwards to C without token (transparent: reply_to stays [A]).
         let t = add_task(
             &dir,
             AddTaskParams {
@@ -1700,23 +1774,8 @@ mod tests {
         )
         .unwrap();
 
-        let claimed = claim_task(&dir, &t.id, "worker-b", false, Some(600), None, Some("b")).unwrap();
-        // Forward without token fails while actively claimed
-        assert!(forward_task(
-            &dir,
-            ForwardTaskParams {
-                id: t.id.clone(),
-                targets: vec!["c".into()],
-                extra_reply_to: Vec::new(),
-                new_title: None,
-                token: None,
-                force: false,
-                scope_project: Some("b".into()),
-            }
-        )
-        .is_err());
+        record_progress(&dir, &t.id, Some("worker-b"), Some("checking".into()), None, false, Some("b")).unwrap();
 
-        // Forward with valid token succeeds, resets lease, preserves body/attachments/reply_to=[a]
         let fwd = forward_task(
             &dir,
             ForwardTaskParams {
@@ -1724,8 +1783,6 @@ mod tests {
                 targets: vec!["c".into()],
                 extra_reply_to: Vec::new(),
                 new_title: None,
-                token: Some(claimed.claim_token),
-                force: false,
                 scope_project: Some("b".into()),
             }
         )
@@ -1734,7 +1791,6 @@ mod tests {
         assert_eq!(fwd.tasks[0].id, t.id);
         assert_eq!(fwd.tasks[0].project, "c");
         assert_eq!(fwd.tasks[0].status, TaskStatus::Open);
-        assert_eq!(fwd.tasks[0].claim_token, None);
         assert_eq!(fwd.tasks[0].body.as_deref(), Some("secret payload from A"));
         assert_eq!(fwd.tasks[0].attachments.len(), 1);
         assert_eq!(fwd.tasks[0].reply_to, vec!["a".to_string()]);
@@ -1747,8 +1803,6 @@ mod tests {
                 targets: vec!["d".into()],
                 extra_reply_to: vec!["hq".into()],
                 new_title: Some("fix login timeout (routed to d)".into()),
-                token: None,
-                force: false,
                 scope_project: None,
             }
         )
@@ -1763,8 +1817,6 @@ mod tests {
             CloseResolution::Blocked,
             Some("missing webhook secret spec".into()),
             vec![att.clone()],
-            None,
-            false,
             Some("d"),
         )
         .unwrap();
@@ -1780,7 +1832,7 @@ mod tests {
         assert_eq!(closed.reply_tasks[0].attachments.len(), 1);
         assert_eq!(closed.reply_tasks[1].attachments.len(), 1);
 
-        // Closed task cannot be forwarded or claimed
+        // Closed task cannot be forwarded
         assert!(forward_task(
             &dir,
             ForwardTaskParams {
@@ -1788,8 +1840,6 @@ mod tests {
                 targets: vec!["e".into()],
                 extra_reply_to: Vec::new(),
                 new_title: None,
-                token: None,
-                force: true,
                 scope_project: None,
             }
         )
@@ -1804,8 +1854,6 @@ mod tests {
                 targets: vec!["web".into(), "ios".into()],
                 extra_reply_to: vec!["hq".into()],
                 new_title: None,
-                token: None,
-                force: false,
                 scope_project: None,
             }
         )
@@ -1832,8 +1880,6 @@ mod tests {
             CloseResolution::Rejected,
             Some("out of scope for web".into()),
             Vec::new(),
-            None,
-            false,
             Some("web"),
         )
         .unwrap();

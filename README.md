@@ -11,9 +11,9 @@ A local-first project and task management CLI for humans and AI agents, written 
 
 Switch models, switch agents, or open parallel sessions without re-explaining project state or copying chat history:
 
-- **Task Coordination (atomic, no daemon)**: Publish, atomically claim (default `30m` lease TTL with rotating `claim_token`), release, and complete tasks with non-enumerable 6-char IDs, optional `--reply` auto-replies, and crash-safe `fsync` atomic writes.
+- **Task Coordination (lock-free, no daemon)**: Publish tasks with non-enumerable 6-char IDs, append progress logs (`progress/<id>.md`) with automatic read-only code anchors for crash recovery, optionally `--reply` across repos, and finish with crash-safe `fsync` atomic writes.
 - **Zero-intrusion target repos**: Never writes configs, caches, or metadata into target repositories during inspection. Never runs builds, tests, linters, scripts, or `git fetch`. Forces `--no-optional-locks` on every `git` command.
-- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A`, `prune`, and `--force`) unless the repo is whitelisted in `[policy].admin_repos`.
+- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A` and `prune`) unless the repo is whitelisted in `[policy].admin_repos`.
 
 ## When to Use gtd
 
@@ -21,7 +21,7 @@ Don't put 5-minute micro-steps from a single chat turn into `gtd` — keep those
 
 - **Capture side-quests without losing flow**: Spot edge cases or refactors mid-feature? Drop them via `gtd add --body ...` without polluting the target repo with temp `TODO.md` files or losing them in old chat history.
 - **Hand off across sessions or models**: Let a planning session decompose A, B, C, D with clear acceptance criteria (`--body`), then let fresh sessions or faster models pick them up via `gtd tasks --open` without copying chat context.
-- **Run parallel worktrees & cross-repo workflows**: Open multiple Git worktrees to `claim` and execute tasks concurrently (atomic lock + rotating lease token), or dispatch cross-repo requests with `gtd add -p other-repo ... --reply` and receive results & multimodal attachments automatically on completion.
+- **Recover cleanly from interrupted sessions & cross-repo workflows**: Log start and milestone progress with `gtd progress <id> "note"` (capturing a read-only Git code anchor in `progress/<id>.md`), or dispatch cross-repo requests with `gtd add -p other-repo ... --reply` and receive results & multimodal attachments automatically on completion.
 
 ## Install
 
@@ -69,10 +69,10 @@ gtd tasks --open
 gtd repos
 gtd prune --dry-run
 
-# Parallel agent sessions claim (returns lease token), renew (rotates token), & complete
-gtd claim 01 --ttl 30m
-gtd claim 01 --token <tok> --ttl 30m
-gtd close <id> --token <new_tok> --result "Shipped and verified"
+# Log start/progress (append-only progress/<id>.md + code anchor) and close when done
+gtd progress <id> "Starting refactor of parser"
+gtd progress <id> "Parser done, adding tests"
+gtd close <id> --result "Shipped and verified"
 ```
 
 ### Troubleshooting `gtd init`
@@ -100,7 +100,7 @@ Use these prompts in Codex. Unqualified project requests use the current Git rep
 | `$gtd help` | Show all prompts and their read or write behavior without accessing project data. |
 | `$gtd repos` | List registered aliases and active task counts. |
 | `$gtd -p <repo>` | Summarize the named project’s five latest handoff entries without querying tasks. |
-| `$gtd next` | Recommend an available task without claiming it. |
+| `$gtd next` | Recommend an available task without starting it. |
 | `$gtd status` | Summarize progress including closed tasks and blockers. |
 | `$gtd handoff` | Compare the current session with recent entries and append new information using `gtd handoff --stdin`. Skip empty updates. |
 | `$gtd handoff -p <repo>` | Append only session updates relevant to the named project. |
@@ -120,41 +120,40 @@ The host creates the session. The shell command `gtd fresh "summary"` (or `gtd f
 
 ## Daily handoffs
 
-`gtd` and `gtd resume` read the latest five entries and outstanding tasks. JSON includes `repo`, `days` and `tasks`. Use `gtd resume -p api` or `$gtd resume -p api` for a registered project when task access permits. For comparisons or restricted cross-project reads, use `gtd resume -p api --handoffs-only` to omit tasks.
+`gtd` and `gtd resume` read the latest five entries and outstanding tasks. JSON includes `repo`, `days`, `entries` (with structured `anchor` and `since` drift metadata), and `tasks`. Use `gtd resume -p api` or `$gtd resume -p api` for a registered project when task access permits. For comparisons or restricted cross-project reads, use `gtd resume -p api --handoffs-only` to omit tasks.
 
-Bare `gtd handoff` shows usage without reading stdin. During migration, reads with `--limit`, `--days` or `-p` alone keep their original JSON and warn on stderr. Switch to `gtd resume --handoffs-only` with the same options. Add `--days 1` to retain the old latest-day default.
+Bare `gtd handoff` shows usage without reading stdin. `handoff` is write-only; use `gtd resume` (with `--limit N` and/or `--since YYYY-MM-DD`) for reads.
 
-Agents can follow the session handoff workflow in `gtd --help` without installing a skill. When asked to record a handoff, compare the session against recent entries, then send only new decisions, rationale, verified results and next steps to `gtd handoff --stdin --json`. Skip empty updates.
+Agents can follow the session handoff workflow in `gtd --help` without installing a skill. When asked to record a handoff, compare the session against recent entries first (same-day body-hash dedup only prevents identical retries; semantic dedup is the agent's job), then send ONLY new decisions, reasons, evidence (relative paths/symbols/commits), and corrections to `gtd handoff --stdin --json`. Put follow-up actions and remaining work into tasks via `gtd add` instead of handoff. Do not record facts `git` can already answer (push status, commit lists, test counts). Skip empty updates. Entries larger than 2KB emit a warning on stderr (soft limit, not rejected).
 
 All modes can list registered aliases with `gtd repos` and read or append one named handoff from any directory. Use an existing alias. Unknown aliases fail without fallback. A bare positional argument is always a message. Task access rules still apply.
 
 ```bash
 gtd repos --json
 gtd resume -p api --handoffs-only --limit 5
-gtd handoff -p api "Client now retries twice."
-printf '%s\n' 'Next, verify timeouts.' | gtd handoff -p api --stdin
+gtd handoff -p api "Client retry cap set to 3 (src/retry.rs) to avoid cascading timeouts."
+gtd add -p api "Verify timeout behavior under burst load"
 ```
 
-Use `gtd handoff` inside a project to leave decisions, evidence and next steps for a new session. No task, claim token or prior read is required. The current project and its linked worktrees share the same log.
+Use `gtd handoff` inside a project to leave verifiable decisions, reasons, evidence, and corrections for a new session. No task or prior read is required. The current project and its linked worktrees share the same log. On write, GTD automatically captures a read-only code anchor (`HEAD`, branch, and dirty flag via `git --no-optional-locks`) in the entry metadata without modifying the target repository. On `gtd resume`, each entry shows how many commits and which files changed since that anchor (capped at 10 files), or `unknown` if the anchor commit is missing.
 
-Both reads and writes require a Git repository rooted at the GTD workspace. If you choose to enable handoffs, initialize it yourself once with `git init ~/.gtd` (substitute your workspace when using `GTD_ROOT` or `--root`). Configure a Git author identity for commits. Use a trusted workspace because normal Git hooks apply. Other GTD commands can still use an unversioned workspace.
+Workspace Git is optional. If the GTD workspace itself is a Git repository (e.g. `git init ~/.gtd` with a configured author identity), GTD automatically commits only the updated daily file and never pushes (normal Git hooks apply). If the workspace is not a Git repository, GTD still locks and atomically appends to the daily file without requiring Git.
 
 ```bash
-gtd handoff "Retry cap is 3. See src/retry.rs. Next, check the timeout test."
+gtd handoff "Retry cap is 3 (src/retry.rs) because upstream drops connections after 30s."
 gtd handoff --stdin <<'EOF'
-- Fixed the timeout test.
-- Next, verify the retry cap against the release branch.
+- Decision: cap retries at 3 in src/retry.rs.
+- Correction: timeout budget is per-attempt, not total.
 EOF
 
-gtd resume --days 1         # latest day with entries
-gtd resume --days 3        # last three days with entries
-gtd resume --limit 5       # last five entries across days
-gtd resume --days 3 --limit 5 --json
+gtd resume --limit 5                  # last five entries across days
+gtd resume --since 2026-12-01         # all entries on or after 2026-12-01
+gtd resume --since 2026-12-01 --limit 5 --json
 ```
 
-Each new entry appends to `handoffs/<repo>/YYYY-MM-DD.md` in the workspace using local time. GTD commits only that file and never pushes. Repeating the same text on the same day skips the commit. Trailing line breaks are ignored. Append a correction to supersede an earlier entry. Avoid secrets and raw transcripts because earlier entries remain in Git history.
+Each new entry appends to `handoffs/<repo>/YYYY-MM-DD.md` in the workspace using local time. Repeating the exact same text on the same day skips the write (body-hash dedup only prevents accidental retries; semantic dedup is up to the agent). Trailing line breaks are ignored. Append a correction to supersede an earlier entry. Avoid secrets and raw transcripts.
 
-Reads return the selected entries in chronological order. JSON reads contain `repo` and `days` (Markdown strings, empty array if none). Writes return `repo` and `appended`. If the daily file has pending edits, resolve those edits before retrying.
+Reads return the selected entries in chronological order. JSON reads contain `repo`, `days` (rendered Markdown strings, empty array if none), and `entries` (structured entries with `anchor` and `since`). Writes return `repo`, `appended`, `committed`, and `anchor` (when available). In a Git-backed workspace, if the daily file has pending edits, resolve those edits before retrying.
 
 ## Commands
 
@@ -163,13 +162,13 @@ Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (opera
 - `gtd init [--name <alias>] [dir]` — register an existing Git working tree. If you want to create a new repository, run `git init` in the target directory first.
 - [`gtd handoff`](#daily-handoffs) — read with `gtd resume` or append with a quoted message or `--stdin`.
 - `gtd repos` — list registered repos and active task counts
-- `gtd prune [--dry-run]` — remove missing repos
+- `gtd prune [--dry-run]` — remove missing repos, unused attachments, and orphan progress logs
 - `gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... [--thread <id>]` — add a task (title max 256 chars; put details in `--body`/`--stdin`; optional attachments & auto-reply)
-- `gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>] [--force]` — forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) to target repo(s) without opening contents
-- `gtd show <id> [--export [dir]]` — show full task details (`body`, `result`, attachments) and optionally export attachments to a directory
+- `gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>]` — forward or fan-out a task envelope (`body` + attachments, preserving `reply_to` and `thread_id`) to target repo(s) without opening contents
+- `gtd show <id> [--export [dir]]` — show full task details (`body`, `progress` timeline with anchor drift, `result`, attachments) and optionally export attachments to a directory
 - `gtd tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]` — list tasks (defaults to CWD repo; supports `--open`, `--thread` for admin/human, and pagination)
-- `gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]` — claim (`[@]`, default TTL `30m`, min `1m`; issues lease token), renew with `--token` (rotates token), take over, or release
-- `gtd close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...` — close a task as `done` (`[x]`, default), `rejected` (`[~]`), or `blocked` (`[?]`) (requires `--token` if actively claimed; optional result & attachments)
+- `gtd progress <id> [note...|--stdin] [--by <label>] [--release]` — append progress to `progress/<id>.md` with a code anchor (`[ ]` → `[@]`), or `--release` back to `[ ]` preserving history
+- `gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...` — close a task as `done` (`[x]`, default), `rejected` (`[~]`), or `blocked` (`[?]`) (optional result & attachments)
 
 ## Running Tests
 

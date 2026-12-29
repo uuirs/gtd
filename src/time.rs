@@ -80,6 +80,7 @@ pub fn parse_rfc3339_utc(s: &str) -> Option<i64> {
 }
 
 /// Parses a human duration such as `30s`, `15m`, `2h`, `1d`, or plain seconds `600`.
+#[allow(dead_code)]
 pub fn parse_duration_secs(raw: &str) -> Result<i64, String> {
     let s = raw.trim();
     if s.is_empty() {

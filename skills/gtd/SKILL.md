@@ -21,11 +21,11 @@ Use the supplied alias as a single literal argument. If it is missing, unknown o
 
 ## Read modes
 
-- `$gtd resume` and `$gtd` run `gtd resume --json`. For `$gtd resume -p <repo>`, pass the alias with `-p` and respect task access restrictions. Explain recent work, rationale, outstanding tasks and the next concrete step. Distinguish history from current evidence. Verify relevant files or commits as needed with read-only tools and `git --no-optional-locks`.
-- `$gtd next` lists tasks with `gtd tasks --json`. Recommend one available task by ID with reasons and a first step. Respect active claims and dependencies. If none are available, say so and consult the latest handoff for a suggested action.
+- `$gtd resume` and `$gtd` run `gtd resume --json`. For `$gtd resume -p <repo>`, pass the alias with `-p` and respect task access restrictions. Explain recent decisions, reasons, code-anchor drift (commits/changed files since each entry, or `unknown`), and outstanding tasks. Distinguish history from current evidence. Verify relevant files or commits as needed with read-only tools and `git --no-optional-locks`.
+- `$gtd next` lists tasks with `gtd tasks --json`. Recommend one available task by ID with reasons and a first step. Respect in-progress tasks and dependencies. If none are available, say so.
 - `$gtd status` uses `gtd tasks --all --json` and recent handoffs to summarize completed, active, open, blocked and rejected work. Identify partial coverage if results are limited.
 
-Do not start work, claim, close or create tasks, or append handoffs in read modes. Report missing data separately from empty results.
+Do not start work, log progress, close or create tasks, or append handoffs in read modes. Report missing data separately from empty results.
 
 ## Fresh session
 
@@ -37,6 +37,6 @@ Only an explicit request to run `$gtd fresh` authorizes this workflow. Describin
 
 ## Write mode
 
-An explicit `$gtd handoff` requests one append for this session unless the user asks for a preview. Read `gtd resume --handoffs-only --limit 5 --json` first. Compare against this session and skip writing if nothing material changed. Capture only new decisions and reasons, corrections, verified outcomes and remaining work with a concrete next step. Include useful commit IDs or relative paths. Omit secrets, tokens, raw transcripts and bulk logs.
+An explicit `$gtd handoff` requests one append for this session unless the user asks for a preview. Read `gtd resume --handoffs-only --limit 5 --json` first. Compare against this session and skip writing if nothing material changed (same-day body-hash dedup only prevents identical retries; semantic dedup is the agent's job). Record ONLY new decisions, reasons, evidence (relative paths, symbols, commits), and corrections. Put follow-up actions and remaining work into tasks with `gtd add` instead of handoff. Do NOT record facts git can already answer (push status, commit lists, test counts, branch/HEAD — code anchors are captured automatically). Keep entries concise (<= 2KB soft limit; larger entries warn on stderr). Omit secrets, tokens, raw transcripts and bulk logs.
 
-Pass the summary literally to `gtd handoff --stdin --json` using a quoted heredoc with a unique delimiter. Report whether it was appended or already present. Never commit manually or push. If the read fails, stop without writing. For handoff_git_required explain that the user must initialize their GTD workspace themselves (default `git init ~/.gtd`). Never initialize it for them.
+Pass the summary literally to `gtd handoff --stdin --json` using a quoted heredoc with a unique delimiter. Report whether it was appended or already present. If the GTD workspace is a Git repo, GTD auto-commits the file; otherwise it appends atomically without Git. Never initialize, commit manually, or push the workspace. If the read fails, stop without writing.

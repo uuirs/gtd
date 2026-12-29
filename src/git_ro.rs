@@ -148,3 +148,268 @@ fn detect_git_worktree_depth(dir: &Path, depth: usize) -> Result<GitWorktreeInfo
 pub fn detect_git_toplevel(dir: &Path) -> Option<PathBuf> {
     detect_git_worktree(dir).map(|w| w.worktree_root)
 }
+
+pub const GIT_ENV_CLEAR: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+];
+
+const MAX_CHANGED_FILES: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeAnchor {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub dirty: Option<bool>,
+}
+
+impl CodeAnchor {
+    pub fn to_json(&self) -> crate::json::JsonValue {
+        use crate::json::JsonValue;
+        JsonValue::obj(vec![
+            (
+                "head",
+                self.head
+                    .as_ref()
+                    .map(|s| JsonValue::Str(s.clone()))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "branch",
+                self.branch
+                    .as_ref()
+                    .map(|s| JsonValue::Str(s.clone()))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "dirty",
+                self.dirty.map(JsonValue::Bool).unwrap_or(JsonValue::Null),
+            ),
+        ])
+    }
+
+    pub fn format_attrs(&self) -> String {
+        let mut s = String::new();
+        if let Some(ref head) = self.head {
+            s.push_str(" head=");
+            s.push_str(head);
+        }
+        if let Some(ref branch) = self.branch {
+            let safe = branch
+                .replace("-->", "--%3E")
+                .chars()
+                .map(|c| if c.is_whitespace() { '_' } else { c })
+                .collect::<String>();
+            if !safe.is_empty() {
+                s.push_str(" branch=");
+                s.push_str(&safe);
+            }
+        }
+        if let Some(dirty) = self.dirty {
+            s.push_str(" dirty=");
+            s.push_str(if dirty { "true" } else { "false" });
+        }
+        s
+    }
+
+    pub fn parse_attrs<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut head = None;
+        let mut branch = None;
+        let mut dirty = None;
+        for tok in tokens {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k {
+                    "head" if !v.is_empty() => head = Some(v.to_string()),
+                    "branch" if !v.is_empty() => branch = Some(v.replace("--%3E", "-->")),
+                    "dirty" => match v {
+                        "true" => dirty = Some(true),
+                        "false" => dirty = Some(false),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        if head.is_none() && branch.is_none() && dirty.is_none() {
+            None
+        } else {
+            Some(CodeAnchor {
+                head,
+                branch,
+                dirty,
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AnchorSince {
+    Ok {
+        commits: u64,
+        changed_files: Vec<String>,
+        changed_files_total: usize,
+        truncated: bool,
+    },
+    Unknown,
+}
+
+impl AnchorSince {
+    pub fn to_json(&self) -> crate::json::JsonValue {
+        use crate::json::JsonValue;
+        match self {
+            AnchorSince::Ok {
+                commits,
+                changed_files,
+                changed_files_total,
+                truncated,
+            } => JsonValue::obj(vec![
+                ("status", JsonValue::Str("ok".into())),
+                ("commits", JsonValue::Uint(*commits)),
+                (
+                    "changed_files",
+                    JsonValue::Array(
+                        changed_files
+                            .iter()
+                            .map(|f| JsonValue::Str(f.clone()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "changed_files_total",
+                    JsonValue::Uint(*changed_files_total as u64),
+                ),
+                ("truncated", JsonValue::Bool(*truncated)),
+            ]),
+            AnchorSince::Unknown => JsonValue::obj(vec![
+                ("status", JsonValue::Str("unknown".into())),
+                ("commits", JsonValue::Null),
+                ("changed_files", JsonValue::Array(vec![])),
+                ("changed_files_total", JsonValue::Uint(0)),
+                ("truncated", JsonValue::Bool(false)),
+            ]),
+        }
+    }
+}
+
+fn git_target_ro(repo_dir: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new("git");
+    for key in GIT_ENV_CLEAR {
+        cmd.env_remove(key);
+    }
+    let out = cmd
+        .env("LC_ALL", "C")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+}
+
+pub fn capture_anchor(repo_dir: &Path) -> Option<CodeAnchor> {
+    let head = git_target_ro(repo_dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .filter(|s| !s.is_empty());
+    let branch = git_target_ro(repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .or_else(|| git_target_ro(repo_dir, &["symbolic-ref", "--short", "HEAD"]))
+        .filter(|s| !s.is_empty());
+    let dirty = git_target_ro(repo_dir, &["status", "--porcelain"]).map(|s| !s.trim().is_empty());
+    if head.is_none() && branch.is_none() && dirty.is_none() {
+        None
+    } else {
+        Some(CodeAnchor {
+            head,
+            branch,
+            dirty,
+        })
+    }
+}
+
+pub fn eval_anchor(repo_dir: Option<&Path>, anchor: &CodeAnchor) -> AnchorSince {
+    let (Some(dir), Some(sha)) = (repo_dir, anchor.head.as_deref()) else {
+        return AnchorSince::Unknown;
+    };
+    let commit_ref = format!("{sha}^{{commit}}");
+    if git_target_ro(dir, &["rev-parse", "--verify", "--quiet", &commit_ref]).is_none() {
+        return AnchorSince::Unknown;
+    }
+    if git_target_ro(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
+        return AnchorSince::Unknown;
+    }
+    let range = format!("{sha}..HEAD");
+    let Some(commits) = git_target_ro(dir, &["rev-list", "--count", &range])
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    else {
+        return AnchorSince::Unknown;
+    };
+    let Some(diff_out) = git_target_ro(dir, &["diff", "--name-only", sha, "HEAD"]) else {
+        return AnchorSince::Unknown;
+    };
+    let all_files: Vec<String> = diff_out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let total = all_files.len();
+    let truncated = total > MAX_CHANGED_FILES;
+    let changed_files = all_files.into_iter().take(MAX_CHANGED_FILES).collect();
+    AnchorSince::Ok {
+        commits,
+        changed_files,
+        changed_files_total: total,
+        truncated,
+    }
+}
+
+pub fn format_anchor_desc(anchor: &CodeAnchor, since: &AnchorSince) -> String {
+    let short_head = match anchor.head.as_deref() {
+        Some(h) if h.len() >= 7 => &h[..7],
+        Some(h) => h,
+        None => "unborn",
+    };
+    let mut meta_parts = Vec::new();
+    if let Some(ref b) = anchor.branch {
+        meta_parts.push(b.as_str());
+    }
+    if let Some(d) = anchor.dirty {
+        meta_parts.push(if d { "dirty" } else { "clean" });
+    }
+    let head_desc = if meta_parts.is_empty() {
+        short_head.to_string()
+    } else {
+        format!("{short_head} ({})", meta_parts.join(", "))
+    };
+    let since_desc = match since {
+        AnchorSince::Unknown => "since: unknown".to_string(),
+        AnchorSince::Ok {
+            commits,
+            changed_files,
+            changed_files_total,
+            truncated,
+        } => {
+            let unit = if *commits == 1 { "commit" } else { "commits" };
+            if changed_files.is_empty() {
+                format!("since: {commits} {unit}")
+            } else if *truncated {
+                let more = changed_files_total.saturating_sub(changed_files.len());
+                format!(
+                    "since: {commits} {unit}; changed: {} (+{more} more)",
+                    changed_files.join(", ")
+                )
+            } else {
+                format!("since: {commits} {unit}; changed: {}", changed_files.join(", "))
+            }
+        }
+    };
+    format!("{head_desc} | {since_desc}")
+}

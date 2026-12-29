@@ -9,14 +9,14 @@
 1. **Local-first & zero daemon**: Plain files in `~/.gtd`, no accounts, no cloud backend, no background daemon, no MCP context injection.
 2. **Agent-agnostic**: Works with any CLI-capable agent (Codex, Claude, Gemini, Cursor, Aider) or human directly from `gtd --help`.
 3. **Read-only on target repos during inspection**: Target repos only need `.git`. Inspection commands never write configs or caches into target repositories, never run builds/tests/linters/scripts/`git fetch`, and force `--no-optional-locks` on every `git` command. `gtd init` requires an existing Git working tree for registration. Invalid targets fail before workspace creation. Targeting the GTD workspace itself only initializes local storage. Neither operation runs `git init`.
-4. **CLI-only encapsulation & repo isolation**: CLI outputs omit local repository paths, internal storage file paths, and internal routing metadata (`reply_to`, `git_head`, `claim_token`). Repo-scoped commands default to the current repo; outside a repo they fail fast instead of silently falling back to all repos or `global`.
-5. **Atomic lease-token coordination**: Task IDs are non-enumerable 6-char hex hashes. Multi-session claiming uses an `O_CREAT | O_EXCL` lockfile (`.tasks.lock`, with automatic stale-lock recovery after `10s`) plus atomic temp-file `rename`, default TTL leases (`30m`, minimum `1m`), and rotating `claim_token`s.
+4. **CLI-only encapsulation & repo isolation**: CLI outputs omit local repository paths, internal storage file paths, and internal routing metadata (`reply_to`, `git_head`). Repo-scoped commands default to the current repo; outside a repo they fail fast instead of silently falling back to all repos or `global`.
+5. **Lock-free append-only progress & atomic task writes**: Task IDs are non-enumerable 6-char hex hashes. `TASKS.md` mutations use an `O_CREAT | O_EXCL` lockfile (`.tasks.lock`, with automatic stale-lock recovery after `10s`) plus atomic temp-file `rename`. Incremental progress appends to `progress/<id>.md` with automatic read-only Git code anchors, without requiring lease tokens or TTL renewal.
 6. **No embedded LLM**: Deterministic CLI only; analysis, prioritization, and planning stay with the agent or human.
 
 ## 2. Responsibility Boundary
 
 - **Repo management (CLI)** — Initialize, register, resolve, list and prune local projects.
-- **Task Coordination (CLI)**: Publishing tasks with optional multi-line `--body`/`--stdin`, multimodal `--attach`, and `--reply`/`--reply-to` auto-reply (`add`), blind/transparent envelope forwarding and fan-out (`forward`), paginated/filtered listing (`tasks`), full detail inspection & attachment export (`show`), lease-token `claim` / renew / `--release` / `--force`, and `[x]it!`-aligned closing (`close [--reject|--blocked]`) with optional `--result` and attachments.
+- **Task Coordination (CLI)**: Publishing tasks with optional multi-line `--body`/`--stdin`, multimodal `--attach`, and `--reply`/`--reply-to` auto-reply (`add`), blind/transparent envelope forwarding and fan-out (`forward`), paginated/filtered listing (`tasks`), full detail inspection & attachment export (`show`), append-only progress and release (`progress [--release]`), and `[x]it!`-aligned closing (`close [--reject|--blocked]`) with optional `--result` and attachments.
 - **Project Management (Agent / Human)**: Interpreting code changes, breaking down work, and deciding priorities.
 
 ## 3. Workspace Layout (Internal Storage)
@@ -26,10 +26,10 @@ Agents interact strictly via CLI commands and do not read or edit these files di
 
 ```text
 ~/.gtd/
-├── .gitignore                   # Ignores .DS_Store, .tasks.lock, .tasks.tmp.*
+├── .gitignore                   # Ignores .DS_Store, .tasks.lock, .tasks.tmp.*, .handoff.lock
 ├── config.toml                  # Optional settings ([runtime], [policy])
 ├── projects.toml                # Logical repo registry (name, abs path, optional tags)
-├── handoffs/<repo>/YYYY-MM-DD.md  # Daily entries in local time, versioned by workspace Git
+├── handoffs/<repo>/YYYY-MM-DD.md  # Daily entries in local time with code anchors (optionally Git-versioned)
 ├── TASKS.md                     # Authoritative local task queue ([x]it! 5-state: [ ] [@] [x] [~] [?])
 └── attachments/                 # Content-addressed multimodal attachment blobs (GC'd by `gtd prune`)
 ```
@@ -43,39 +43,41 @@ Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --gi
 - **Subdirectories**: Automatically resolve to their enclosing repository.
 - **Git Submodules** (including nested submodules): Always attribute to the outermost superproject so one working tree maps to one logical `gtd` repo and tasks never fragment across parent/submodule boundaries.
 - **Git Worktrees**:
-  - **Shared task queue**: Linked worktrees resolve via `--git-common-dir` to the logical main repo (never registered as separate projects). Tasks created, listed, claimed, or completed from any worktree share the same `@repo` queue.
-- **Outside a Git repo**: `tasks`, `add`, `forward`, `show`, `claim`, `close` fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
+  - **Shared task queue**: Linked worktrees resolve via `--git-common-dir` to the logical main repo (never registered as separate projects). Tasks created, listed, updated via `progress`, or completed from any worktree share the same `@repo` queue.
+- **Outside a Git repo**: `tasks`, `add`, `forward`, `show`, `progress`, `close` fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
 
-## 5. Task & Lease Model
+## 5. Task & Progress Model
 
 - **Non-enumerable IDs & Timestamps**: 6-char SHA-256 hex IDs (e.g. `a3f9c2`), preventing cross-repo ID enumeration, with RFC 3339 UTC `created_at` and `updated_at` timestamps for external orchestrators.
 - **Title length limit**: Task titles are capped at 256 characters; longer context belongs in `--body` / `--stdin`.
 - **Role-Based Access & Blind Admin Proxy**:
   - All modes allow `repos` discovery and explicit single-project handoff reads and writes. Default scoping limits unrelated context. Task permissions remain independent.
-  - `Worker` (non-TTY, or PTY when `[policy].require_human_env = true` without `GTD_HUMAN=1`): strictly scoped to the current repo for `tasks`, `show`, `claim`, `close`, and `forward`; may send tasks outward via `add -p <repo>` or `forward <id> <repo>...`; cannot see or filter by `thread_id`.
-  - `AdminNonTty` (repos in `[policy].admin_repos`): operates as a **blind transparent proxy** — can inspect the global board (`repos`, `prune`, `tasks -A [--thread <id>]` titles & metadata only), dispatch via `add`, and transparently forward/re-route or fan-out any unclaimed/expired task via `forward` without opening its contents; `show`, `claim`, and `close` are completely disabled (even on its own repo).
+  - `Worker` (non-TTY, or PTY when `[policy].require_human_env = true` without `GTD_HUMAN=1`): strictly scoped to the current repo for `tasks`, `show`, `progress`, `close`, and `forward`; may send tasks outward via `add -p <repo>` or `forward <id> <repo>...`; cannot see or filter by `thread_id`.
+  - `AdminNonTty` (repos in `[policy].admin_repos`): operates as a **blind transparent proxy** — can inspect the global board (`repos`, `prune`, `tasks -A [--thread <id>]` titles & metadata only), dispatch via `add`, and transparently forward/re-route or fan-out any active task via `forward` without opening its contents; `show`, `progress`, and `close` are completely disabled (even on its own repo).
   - `Full` (interactive human): unrestricted access across all repos and final reply inspection/closing.
-- **`[x]it!`-Aligned States**: `[ ]` (`open`), `[@]` (`claimed`), `[x]` (`done`), `[~]` (`rejected`), `[?]` (`blocked`). All three closed states (`done`, `rejected`, `blocked`) terminate the task, release its lease, hide it from default `tasks` listings (visible with `--all`), and trigger corresponding `[reply ...]`, `[rejected ...]`, or `[blocked ...]` auto-replies.
+- **`[x]it!`-Aligned States**: `[ ]` (`open`), `[@]` (`in_progress`), `[x]` (`done`), `[~]` (`rejected`), `[?]` (`blocked`). All three closed states (`done`, `rejected`, `blocked`) terminate the task, hide it from default `tasks` listings (visible with `--all`), and trigger corresponding `[reply ...]`, `[rejected ...]`, or `[blocked ...]` auto-replies.
 - **Cross-Repo `thread_id` (Admin & Human Only)**: Root tasks default to `thread = id`; `forward` and `close` auto-replies inherit `thread_id`. Visible only in `Full` and `AdminNonTty` modes (supporting `gtd tasks -A --thread <id>` and `gtd add --thread <id>`), omitted for `Worker`.
-- **Transparent Envelope Forwarding (`gtd forward`)**: `gtd forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>]` moves (single target) or fans out (multiple targets, zero-copy attachment refs) a task's `body`, `attachments`, `thread_id`, and existing `reply_to` subscribers without exposing contents. Passing `--reply` appends the forwarding repo to `reply_to` so closing notifies all subscribed parties.
-- **Lease TTL & Rotating Tokens**:
-  - `gtd claim <id> [--ttl <dur>]` defaults to a `30m` TTL (minimum `1m`) and returns a one-time 12-char `claim_token` (never exposed in `tasks` or `show`).
-  - Renewing (`gtd claim <id> --token <tok> [--ttl <dur>]`) validates the current token, refreshes the TTL, and rotates to a **new** `claim_token` (immediately invalidating the old token).
-  - Active (non-expired) claims require `--token <tok>` to `--release`, `forward`, or `close` (unless `--force`).
-  - Expired TTL claims appear in `gtd tasks --open` and can be taken over automatically without `--force`.
+- **Transparent Envelope Forwarding (`gtd forward`)**: `gtd forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]` moves (single target) or fans out (multiple targets, zero-copy attachment refs) a task's `body`, `attachments`, `thread_id`, and existing `reply_to` subscribers without exposing contents. Passing `--reply` appends the forwarding repo to `reply_to` so closing notifies all subscribed parties.
+- **Append-Only Progress Logs (`gtd progress`)**:
+  - No lock tokens, lease TTLs, or expiration — recovery from abrupt session exit is handled by append-only progress logs in `progress/<id>.md` paired with automatic read-only Git code anchors (`HEAD`, branch, dirty).
+  - `gtd progress <id> [note...|--stdin] [--by <label>]` appends a timestamped entry to `progress/<id>.md` and transitions `[ ]` → `[@]` in `TASKS.md` on the first report; subsequent reports on `[@]` append only to `progress/<id>.md` without rewriting `TASKS.md`.
+  - `gtd progress <id> --release [note...|--stdin]` appends a `release` entry to `progress/<id>.md` (preserving all prior progress) and transitions `[@]` → `[ ]`.
+  - `gtd resume` and `gtd show <id>` evaluate the stored code anchors against the target repo and report commits/changed files since the last checkpoint. `gtd prune` removes orphan `progress/<id>.md` files.
 - **Multi-Recipient Auto-Reply (`--reply` / `--reply-to`)**:
   - `reply_to` is stored internally as a deduplicated list of subscriber repos (never exposed to workers).
   - When a task is closed via `gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...`, `gtd` atomically appends an `open` reply task (inheriting `thread_id`, `result`, and `result_attachments`) to every subscriber repo (idempotent on repeated `close`; self-reply is rejected).
-- **Concurrency & Crash Recovery**: All mutating task commands acquire `.tasks.lock` (`O_CREAT | O_EXCL`) and write via crash-safe `atomic_write` (temp file + `fsync` + atomic `rename` + parent dir `fsync`). Lockfiles older than `10s` (e.g. after `SIGKILL`) are automatically cleaned up to prevent permanent deadlocks.
-- **External Orchestrator JSON Protocol**: All commands support `--json`. On failure under `--json`, `gtd` emits `{"code": "<machine_code>", "error": "<message>"}` to `stderr` with non-zero exit status, using stable codes (`claim_conflict`, `invalid_token`, `already_closed`, `not_found`, `lock_timeout`, `policy_denied`, `git_unavailable`, `not_git_repository`, `git_access_denied`, `git_detection_failed`, `invalid_argument`, `error`).
+- **Concurrency & Crash Recovery**: Mutating `TASKS.md` commands acquire `.tasks.lock` (`O_CREAT | O_EXCL`) and write via crash-safe `atomic_write` (temp file + `fsync` + atomic `rename` + parent dir `fsync`). Lockfiles older than `10s` (e.g. after `SIGKILL`) are automatically cleaned up to prevent permanent deadlocks. Progress appends lock `progress/<id>.md` and flush with `sync_data`.
+- **External Orchestrator JSON Protocol**: All commands support `--json`. On failure under `--json`, `gtd` emits `{"code": "<machine_code>", "error": "<message>"}` to `stderr` with non-zero exit status, using stable codes (`already_closed`, `not_found`, `lock_timeout`, `policy_denied`, `git_unavailable`, `not_git_repository`, `git_access_denied`, `git_detection_failed`, `invalid_argument`, `error`).
 
 ## 6. Daily handoff log
 
-`gtd resume` (also bare `gtd`) reads five recent entries and outstanding tasks without registration or lock creation. `--handoffs-only` skips task access. Legacy flagged reads retain their old output and warn on stderr. `gtd handoff` requires explicit input for writes and uses the logical repo resolved from the current directory, including worktrees and submodules. An explicit `-p <repo>` resolves one registered alias independently of the current directory for reads and appends. Unknown aliases fail without fallback. No task ID or lease token is required. Read and write operations require the workspace itself to be a Git working tree root. A missing workspace repository returns `handoff_git_required`. GTD never initializes or pushes it.
+`gtd resume` (also bare `gtd`) reads five recent entries and outstanding tasks without registration or lock creation. `--handoffs-only` skips task access. `gtd handoff` is strictly write-only, requires explicit input (`<text>` or `--stdin`), and uses the logical repo resolved from the current directory, including worktrees and submodules. An explicit `-p <repo>` resolves one registered alias independently of the current directory for reads and appends. Unknown aliases fail without fallback. No task ID is required. Workspace Git is optional: when the workspace root is a Git repository, GTD commits each new daily entry automatically; otherwise GTD appends atomically under a workspace lock without requiring Git. GTD never initializes or pushes the workspace repository.
 
-- **Write** — Append a timestamped Markdown entry to the local calendar day. An HTML comment holds the SHA-256 digest of the body without trailing line breaks. An identical digest on the same day skips the write. Corrections are new entries. No automatic summary or carry-over occurs at midnight.
-- **Read** — Select the latest nonempty day by default. `--days N` selects the latest N recorded dates. `--limit N` takes the last N entries within the selection, across all dates if used alone. Display oldest first.
-- **Concurrency** — A workspace Git directory file lock serializes GTD handoff operations, including across projects, with a ten-second wait limit. GTD refuses pending changes to the daily path and writes via atomic replacement. A path-limited Git commit keeps unrelated staged changes out. On ordinary commit failure GTD restores the previous file or removes the new one. If a hook or external process changes it, inspect the workspace before retrying. An interrupted process may leave pending edits that also require inspection.
+- **Scope & Content** — Handoff records only decisions, reasons, evidence (relative paths, symbols, commits), and corrections. Follow-up actions belong in the task queue (`gtd add`). Facts derivable from `git` (push status, commit lists, test counts) should not be duplicated in handoff text. Entries exceeding 2KB emit a soft warning on `stderr` without rejecting the write.
+- **Code Anchor** — On write, GTD runs read-only `git --no-optional-locks` commands (`rev-parse`, `status --porcelain`) against the target repository (never writing to it) and stores `head`, `branch`, and `dirty` in the entry's HTML comment marker. On `resume`, GTD evaluates each entry's anchor against the target repository and reports commits since the anchor plus a capped list of changed files (up to 10 files, with overflow count), or `unknown` if the anchor commit is missing.
+- **Write & Dedup** — Append a timestamped Markdown entry to the local calendar day. An HTML comment holds the SHA-256 digest of the body (without trailing line breaks) alongside the code anchor metadata. An identical digest on the same day skips the write; this body-hash check only prevents accidental retries, while semantic deduplication is performed by the agent comparing against recent entries before writing. Corrections are new entries. No automatic summary or carry-over occurs at midnight.
+- **Read** — Default to the latest five entries when neither `--limit` nor `--since` is provided. `--since YYYY-MM-DD` filters to daily files on or after that date. `--limit N` takes the last N entries within the selection. Display oldest first. JSON output includes `repo`, `days` (rendered Markdown pages), `entries` (structured entries with `anchor` and `since`), and (unless `--handoffs-only`) `tasks`.
+- **Concurrency** — A workspace file lock (`.git/gtd-handoff.lock` when Git-backed, `.handoff.lock` otherwise) serializes GTD handoff operations across projects with a ten-second wait limit. Writes use atomic replacement (`atomic_write`). In Git-backed workspaces, GTD refuses pending changes to the daily path and uses a path-limited commit (`git commit --only`) to keep unrelated staged changes out; on ordinary commit failure GTD restores the previous file or removes the new one. If a hook or external process changes it, inspect the workspace before retrying.
 
 ### Optional Codex integration
 

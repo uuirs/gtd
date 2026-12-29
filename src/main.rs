@@ -58,17 +58,19 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 }
 
 use crate::config::{write_default_config_if_missing, Config};
-use crate::git_ro::{detect_git_toplevel, detect_git_worktree};
+use crate::git_ro::{
+    capture_anchor, detect_git_toplevel, detect_git_worktree, eval_anchor, format_anchor_desc,
+};
 use crate::json::JsonValue;
 use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
 };
 use crate::task::{
-    add_task, claim_task, close_task, counts_by_project, export_task_attachments, forward_task,
-    get_task, load_tasks, prune_orphan_attachments, release_task, store_attachment, AddTaskParams,
-    CloseResolution, ForwardTaskParams, TaskStatus, DEFAULT_CLAIM_TTL_SECS,
+    add_task, close_task, counts_by_project, export_task_attachments, forward_task, get_task,
+    load_progress, load_tasks, prune_orphan_attachments, prune_orphan_progress, record_progress,
+    store_attachment, AddTaskParams, CloseResolution, ForwardTaskParams, ProgressEvent, TaskStatus,
 };
-use crate::time::{format_duration_short, now_unix_secs, parse_duration_secs, parse_rfc3339_utc};
+use crate::time::{format_duration_short, now_unix_secs, parse_rfc3339_utc};
 
 struct GlobalOpts {
     root: PathBuf,
@@ -79,7 +81,6 @@ struct GlobalOpts {
 
 fn classify_error_code(msg: &str) -> &'static str {
     match msg {
-        handoff::SETUP => return "handoff_git_required",
         "timed out waiting for handoff lock" => return "lock_timeout",
         git_ro::UNAVAILABLE => return "git_unavailable",
         git_ro::NOT_REPO => return "not_git_repository",
@@ -87,11 +88,7 @@ fn classify_error_code(msg: &str) -> &'static str {
         git_ro::FAILED => return "git_detection_failed",
         _ => {}
     }
-    if msg.contains("already claimed") || msg.contains("is claimed; pass --token") {
-        "claim_conflict"
-    } else if msg.contains("invalid or stale claim token") {
-        "invalid_token"
-    } else if msg.contains("cannot forward closed task")
+    if msg.contains("cannot forward closed task")
         || msg.contains("is already done")
         || msg.contains("is already rejected")
         || msg.contains("is already blocked")
@@ -99,7 +96,9 @@ fn classify_error_code(msg: &str) -> &'static str {
         "already_closed"
     } else if msg.contains("not found") || msg.contains("is not registered") {
         "not_found"
-    } else if msg.contains("timed out waiting for task lock") {
+    } else if msg.contains("timed out waiting for task lock")
+        || msg.contains("timed out waiting for progress log lock")
+    {
         "lock_timeout"
     } else if msg.contains("is disabled in")
         || msg.contains("cannot access repo")
@@ -278,7 +277,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
         "tasks" => cmd_tasks(&opts, &positional[1..], mode),
-        "claim" => cmd_claim(&opts, &positional[1..], mode),
+        "progress" => cmd_progress(&opts, &positional[1..], mode),
         "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
         other => Err(format!("unknown command '{other}'. Run `gtd --help`.")),
     }
@@ -295,21 +294,21 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
                    fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
                    repos                                        List registered repos and active task counts\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
-                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>]\n\
+                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
                                                                 Forward a current repo task (envelope + attachments) to target repo(s)\n\
                    show <id> [--export [dir]]                   Show current repo task details & optionally export attachments\n\
                    tasks [--all|--open] [--limit <n>] [--offset <n>]\n\
                                                                 List current repo tasks (titles & metadata)\n\
-                   claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--release]\n\
-                                                                Claim (default TTL 30m, min 1m; issues lease token), renew, or release\n\
-                   close <id> [--reject|--blocked] [--token <tok>] [--result <text>|--stdin] [--attach <file>]...\n\
+                   progress <id> [note...|--stdin] [--by <label>] [--release]\n\
+                                                                Append progress (moves [ ] -> [@] with code anchor), or --release back to [ ]\n\
+                   close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...\n\
                                                                 Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
                  GLOBAL FLAGS:\n\
                    --json    Machine-readable JSON output\n\
@@ -317,8 +316,8 @@ fn print_help(mode: AccessMode) {
                  WORKFLOW:\n\
                    1. Run `gtd tasks --open --json` in the current repo.\n\
                    2. Inspect a task with `gtd show <id>`.\n\
-                   3. Claim with `gtd claim <id> --ttl 30m --json` (save `claim_token`).\n\
-                   4. Renew with `--token <tok>`, finish with `gtd close <id> --token <tok>`."
+                   3. Log start/progress with `gtd progress <id> [note|--stdin]` (records code anchor).\n\
+                   4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`."
             );
         }
         AccessMode::AdminNonTty => {
@@ -329,9 +328,9 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
                    fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
@@ -359,22 +358,22 @@ fn print_help(mode: AccessMode) {
                    gtd [--json] [--root <dir>] <command> [args]\n\n\
                  COMMANDS:\n\
                    install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--days N] [--limit N]    Recent handoffs and outstanding tasks (default command)\n\
+                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
                    fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append and commit in Git-backed GTD workspace\n\
+                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
                    init [--name <alias>] [dir]                  Register an existing Git working tree\n\
                    repos                                        List registered repos and active task counts\n\
                    prune [--dry-run]                            Remove missing repos and unused attachments\n\
                    add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
                                                                 Add a task (title <= 256 chars; put details in --body/--stdin)\n\
-                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>] [--token <tok>] [--force]\n\
+                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
                                                                 Forward/re-route a task envelope (body + attachments) to target repo(s)\n\
                    show <id> [--export [dir]]                   Show task details (and optionally export attachments to a dir)\n\
                    tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]\n\
                                                                 List tasks (CWD repo; requires <repo> or -A outside git)\n\
-                   claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]\n\
-                                                                Claim (default TTL 30m, min 1m; issues lease token), renew, or release\n\
-                   close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]...\n\
+                   progress <id> [note...|--stdin] [--by <label>] [--release]\n\
+                                                                Append progress (moves [ ] -> [@] with code anchor), or --release back to [ ]\n\
+                   close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...\n\
                                                                 Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
                  GLOBAL FLAGS:\n\
                    --json                Machine-readable JSON output (preferred for AI agents)\n\
@@ -384,36 +383,38 @@ fn print_help(mode: AccessMode) {
                  AGENT WORKFLOW:\n\
                    1. Inside a repo, run `gtd tasks --json` for the current repo.\n\
                    2. Inspect a task with `gtd show <id>`.\n\
-                   3. Claim work with `gtd claim <id> --ttl 30m --json` (save the returned `claim_token`).\n\
-                   4. Renew with `gtd claim <id> --token <tok> --ttl 30m`, and finish with `gtd close <id> --token <tok>`.\n\
+                   3. Log start/progress with `gtd progress <id> [note|--stdin]` (records code anchor).\n\
+                   4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`.\n\
                    Target repos are strictly read-only during inspection (`--no-optional-locks`)."
             );
         }
     }
     println!(
         r#"
-RESUME OPTIONS (N must be a positive integer):
-  --limit N    Read the last N handoff entries across days.
-  --days N     Search the N most recent days with entries.
-  Together, --limit caps the total across the selected days.
+RESUME OPTIONS:
+  --limit N            Read the last N handoff entries across days (positive integer).
+  --since YYYY-MM-DD   Include handoff entries on or after this date.
+  Together, --limit caps the total within the selected date range.
   With neither option, read the latest five entries. Bare gtd means gtd resume.
   --handoffs-only skips tasks, including for cross-project comparisons.
-  Legacy handoff reads with --days, --limit or -p are deprecated.
-  Bare handoff requires text or --stdin and never waits for implicit input.
+  Each entry automatically records a read-only code anchor (HEAD, branch, dirty);
+  resume reports commits and changed files since that anchor (or unknown if missing).
 
 SESSION HANDOFF FOR AGENTS (no skill or task required):
   When the user requests a handoff, use the current repo by default.
   For a named repo, add -p <repo> to BOTH commands. Never fall back on error.
   1. Read recent entries with `gtd resume --handoffs-only --limit 5 --json`. Stop if the read fails.
   2. Compare this session with those entries. Skip writing if nothing material changed.
-     Summarize only new decisions and reasons, corrections, verified results and
-     remaining work with a concrete next step. Cite relevant commits or relative paths.
-     Omit secrets, claim tokens, raw transcripts and bulk logs.
+     Body-hash dedup only prevents identical retries; semantic dedup is your job.
+     Record ONLY decisions, reasons, evidence (relative paths/symbols/commits), and corrections.
+     Put follow-up actions and remaining work into tasks with `gtd add` instead of handoff.
+     Do NOT record facts git already knows (push status, commit lists, test counts, branch/HEAD).
+     Keep entries concise (<= 2KB soft limit; larger entries warn on stderr).
+     Omit secrets, raw transcripts and bulk logs.
   3. Send the summary as literal text to `gtd handoff --stdin --json`.
-     GTD commits new entries automatically. Report appended=true (saved) or
-     appended=false (already recorded today). Never push the workspace.
-  If handoff_git_required occurs, ask the user to initialize the GTD workspace
-  themselves (default: git init ~/.gtd).
+     If the GTD workspace is a Git repo, GTD auto-commits the entry; otherwise it appends
+     atomically without Git. Report appended=true (saved) or appended=false (already recorded today).
+     Never initialize or push the workspace Git repo.
 
 FRESH SESSION FOR AGENTS ($gtd fresh):
   gtd fresh <text> or --stdin saves in the current project and prints next steps.
@@ -424,7 +425,7 @@ FRESH SESSION FOR AGENTS ($gtd fresh):
      Keep this session open. Never fork or copy chat history.
   3. Send only `$gtd` if the skill is installed. Otherwise send this prompt:
      Run `gtd resume --json`.
-     Summarize decisions, reasons, open work and the next step without making changes.
+     Summarize decisions, reasons, anchor drift and open tasks without making changes.
   If the host cannot open a session, give the user the prompt to run manually."#
     );
 }
@@ -437,7 +438,7 @@ fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
     if !gitignore_path.exists() {
         fs::write(
             &gitignore_path,
-            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\nattachments/\n",
+            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\n.handoff.lock\nattachments/\n",
         )
         .map_err(|e| format!("failed to write {}: {e}", gitignore_path.display()))?;
     }
@@ -709,7 +710,10 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                         ),
                         ("valid", JsonValue::Bool(*valid)),
                         ("open_tasks", JsonValue::Uint(counts.open as u64)),
-                        ("claimed_tasks", JsonValue::Uint(counts.claimed as u64)),
+                        (
+                            "in_progress_tasks",
+                            JsonValue::Uint(counts.in_progress as u64),
+                        ),
                     ])
                 })
                 .collect(),
@@ -719,8 +723,8 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         println!("No repos registered. Run `gtd init` inside a repo.");
     } else {
         for (entry, valid, counts) in &rows {
-            let tasks_part = if counts.open > 0 || counts.claimed > 0 {
-                format!(", {} open, {} claimed", counts.open, counts.claimed)
+            let tasks_part = if counts.open > 0 || counts.in_progress > 0 {
+                format!(", {} open, {} in progress", counts.open, counts.in_progress)
             } else {
                 String::new()
             };
@@ -755,6 +759,7 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         save_registry(&opts.root, &kept)?;
     }
     let pruned_attachments = prune_orphan_attachments(&opts.root, dry_run)?;
+    let pruned_progress = prune_orphan_progress(&opts.root, dry_run)?;
 
     if opts.json {
         println!(
@@ -765,6 +770,7 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                     "pruned_attachments",
                     JsonValue::Uint(pruned_attachments as u64),
                 ),
+                ("pruned_progress", JsonValue::Uint(pruned_progress as u64)),
                 (
                     "pruned",
                     JsonValue::Array(
@@ -779,7 +785,7 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             ])
             .to_pretty_string()
         );
-    } else if pruned.is_empty() && pruned_attachments == 0 {
+    } else if pruned.is_empty() && pruned_attachments == 0 && pruned_progress == 0 {
         println!("All registered repos are valid; nothing to prune.");
     } else {
         let verb = if dry_run { "Would prune" } else { "Pruned" };
@@ -791,6 +797,9 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         }
         if pruned_attachments > 0 {
             println!("{verb} {pruned_attachments} orphaned attachment blob(s).");
+        }
+        if pruned_progress > 0 {
+            println!("{verb} {pruned_progress} orphaned progress log(s).");
         }
     }
     Ok(())
@@ -1000,8 +1009,6 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     let mut auto_reply = false;
     let mut extra_reply_to: Vec<String> = Vec::new();
     let mut new_title: Option<String> = None;
-    let mut token: Option<String> = None;
-    let mut force = false;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -1021,14 +1028,6 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
                     .ok_or_else(|| "missing value for --title".to_string())?;
                 new_title = Some(val.clone());
             }
-            "--token" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --token".to_string())?;
-                token = Some(val.clone());
-            }
-            "--force" => force = true,
             other if id.is_none() => id = Some(other.to_string()),
             other => {
                 validate_project_name(other)?;
@@ -1038,20 +1037,15 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         idx += 1;
     }
 
-    if mode != AccessMode::Full && force {
-        return Err(
-            "'--force' is disabled in non-interactive mode (policy.restrict_non_tty)".to_string(),
-        );
-    }
     let Some(id) = id else {
         return Err(
-            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>]"
+            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>]"
                 .to_string(),
         );
     };
     if targets.is_empty() {
         return Err(
-            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>] [--token <tok>]"
+            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>]"
                 .to_string(),
         );
     }
@@ -1087,8 +1081,6 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
             targets,
             extra_reply_to,
             new_title,
-            token,
-            force,
             scope_project,
         },
     )?;
@@ -1181,6 +1173,8 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     let id = id.ok_or_else(|| "usage: gtd show <id> [--export [dir]]".to_string())?;
     let scope = resolve_task_scope(opts, mode, "show")?;
     let item = get_task(&opts.root, &id, scope.as_deref())?;
+    let progress = load_progress(&opts.root, &item.id)?;
+    let repo_dir = repo_dir_for_project(&opts.root, &item.project);
 
     let exported = if do_export {
         let dest =
@@ -1192,57 +1186,32 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
 
     let show_thread = mode != AccessMode::Worker;
     if opts.json {
-        if do_export {
-            let expired = item.is_claim_expired();
-            let mut fields = vec![("id", JsonValue::Str(item.id.clone()))];
-            if show_thread {
+        let mut obj = item.to_json(show_thread);
+        let progress_json: Vec<JsonValue> = progress
+            .iter()
+            .map(|e| {
+                let s = e
+                    .anchor
+                    .as_ref()
+                    .map(|a| eval_anchor(repo_dir.as_deref(), a));
+                e.to_json(s.as_ref())
+            })
+            .collect();
+        if let JsonValue::Object(ref mut fields) = obj {
+            fields.push(("progress".to_string(), JsonValue::Array(progress_json)));
+            if do_export {
                 fields.push((
-                    "thread",
-                    JsonValue::Str(item.effective_thread().to_string()),
-                ));
-            }
-            fields.extend([
-                ("status", JsonValue::Str(item.status.as_str().to_string())),
-                ("date", JsonValue::Str(item.date.clone())),
-                ("created_at", JsonValue::opt_str(item.created_at.as_deref())),
-                ("updated_at", JsonValue::opt_str(item.updated_at.as_deref())),
-                ("project", JsonValue::Str(item.project.clone())),
-                ("owner", JsonValue::opt_str(item.owner.as_deref())),
-                (
-                    "claim_expires_at",
-                    JsonValue::opt_str(item.claim_expires_at.as_deref()),
-                ),
-                ("claim_expired", JsonValue::Bool(expired)),
-                ("title", JsonValue::Str(item.title.clone())),
-                ("body", JsonValue::opt_str(item.body.as_deref())),
-                ("result", JsonValue::opt_str(item.result.as_deref())),
-                (
-                    "attachments",
-                    JsonValue::Array(item.attachments.iter().map(|a| a.to_json()).collect()),
-                ),
-                (
-                    "result_attachments",
-                    JsonValue::Array(
-                        item.result_attachments
-                            .iter()
-                            .map(|a| a.to_json())
-                            .collect(),
-                    ),
-                ),
-                (
-                    "exported_files",
+                    "exported_files".to_string(),
                     JsonValue::Array(
                         exported
                             .iter()
                             .map(|p| JsonValue::Str(p.to_string_lossy().to_string()))
                             .collect(),
                     ),
-                ),
-            ]);
-            println!("{}", JsonValue::obj(fields).to_pretty_string());
-        } else {
-            println!("{}", item.to_json(show_thread).to_pretty_string());
+                ));
+            }
         }
+        println!("{}", obj.to_pretty_string());
         return Ok(());
     }
     let mark = item.status.checkbox();
@@ -1258,22 +1227,31 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     }
     println!("Title: {}", item.title);
     if let Some(owner) = &item.owner {
-        let ttl_note = if let Some(exp) = &item.claim_expires_at {
-            if item.is_claim_expired() {
-                format!(" (EXPIRED at `{exp}` — available to claim)")
-            } else if let Some(exp_secs) = parse_rfc3339_utc(exp) {
-                let rem = format_duration_short((exp_secs - now_unix_secs()).max(1));
-                format!(" (expires in {rem} at `{exp}`)")
-            } else {
-                format!(" (expires at `{exp}`)")
-            }
-        } else {
-            String::new()
-        };
-        println!("Owner: `{owner}`{ttl_note}");
+        println!("By: `{owner}`");
     }
     if let Some(body) = &item.body {
         println!("\nBody:\n{body}");
+    }
+    if !progress.is_empty() {
+        println!("\nProgress:");
+        for e in &progress {
+            let tag = match (e.by.as_deref(), e.event) {
+                (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
+                (None, ProgressEvent::Release) => " (released)".to_string(),
+                (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
+                (None, ProgressEvent::Progress) => String::new(),
+            };
+            println!("- `{}`{tag}", e.at);
+            if let Some(ref a) = e.anchor {
+                let s = eval_anchor(repo_dir.as_deref(), a);
+                println!("  anchor: {}", format_anchor_desc(a, &s));
+            }
+            if let Some(ref note) = e.note {
+                for line in note.lines() {
+                    println!("  {line}");
+                }
+            }
+        }
     }
     if !item.attachments.is_empty() {
         println!("\nAttachments:");
@@ -1409,7 +1387,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
                 }
             }
             if open_only {
-                it.is_available_to_claim()
+                it.status == TaskStatus::Open
             } else {
                 opts.all || !it.status.is_closed()
             }
@@ -1441,19 +1419,13 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     } else {
         for it in &page {
             let mark = it.status.checkbox();
-            let owner = if it.status == TaskStatus::Claimed {
+            let owner = if it.status == TaskStatus::InProgress {
                 let who = it.owner.as_deref().unwrap_or("agent");
-                if it.is_claim_expired() {
-                    format!(" [claimed:{who}, expired]")
-                } else if let Some(exp) = it.claim_expires_at.as_deref() {
-                    if let Some(exp_secs) = parse_rfc3339_utc(exp) {
-                        let rem = format_duration_short((exp_secs - now_unix_secs()).max(1));
-                        format!(" [claimed:{who}, {rem} left]")
-                    } else {
-                        format!(" [claimed:{who}]")
-                    }
+                if let Some(ts) = it.updated_at.as_deref().and_then(parse_rfc3339_utc) {
+                    let elapsed = format_duration_short((now_unix_secs() - ts).max(1));
+                    format!(" [by:{who}, {elapsed} ago]")
                 } else {
-                    format!(" [claimed:{who}]")
+                    format!(" [by:{who}]")
                 }
             } else {
                 String::new()
@@ -1497,156 +1469,105 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     Ok(())
 }
 
-fn cmd_claim(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
+    if let Ok(Some(cwd_entry)) = try_resolve_project_from_cwd(root) {
+        if cwd_entry.name == project {
+            if let Ok(cwd) = env::current_dir() {
+                return Some(cwd);
+            }
+        }
+    }
+    find_project(root, project)
+        .ok()
+        .map(|e| e.path)
+        .filter(|p| p.is_dir())
+}
+
+fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
     if mode == AccessMode::AdminNonTty {
         return Err(
-            "'claim' is disabled in coordinator mode (admin forwards tasks via 'forward')"
+            "'progress' is disabled in coordinator mode (admin forwards tasks via 'forward')"
                 .to_string(),
         );
     }
-    let id = args.first().ok_or_else(|| {
-        "usage: gtd claim <id> [--ttl <dur>] [--token <tok>] [--by <label>] [--force|--release]"
-            .to_string()
-    })?;
-    let mut owner = default_agent_owner();
-    let mut ttl_secs: Option<i64> = None;
-    let mut token: Option<String> = None;
-    let mut force = false;
+    let mut id: Option<String> = None;
+    let mut note_parts: Vec<String> = Vec::new();
+    let mut use_stdin = false;
+    let mut owner: Option<String> = None;
     let mut release = false;
-    let mut idx = 1;
+    let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
             "--by" => {
                 idx += 1;
-                owner = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --by".to_string())?
-                    .clone();
+                owner = Some(
+                    args.get(idx)
+                        .ok_or_else(|| "missing value for --by".to_string())?
+                        .clone(),
+                );
             }
-            "--ttl" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --ttl".to_string())?;
-                let secs = parse_duration_secs(val)?;
-                if secs < 60 {
-                    return Err("minimum --ttl is 1m (60s)".to_string());
-                }
-                ttl_secs = Some(secs);
-            }
-            "--token" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --token".to_string())?;
-                token = Some(val.clone());
-            }
-            "--force" => force = true,
+            "--stdin" => use_stdin = true,
             "--release" => release = true,
+            other if id.is_none() && !other.starts_with('-') => id = Some(other.to_string()),
+            other if !other.starts_with('-') => note_parts.push(other.to_string()),
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
     }
 
-    if mode == AccessMode::Worker && force {
-        return Err(
-            "'--force' is disabled in non-interactive mode (policy.restrict_non_tty)".to_string(),
-        );
+    let id = id.ok_or_else(|| {
+        "usage: gtd progress <id> [note...|--stdin] [--by <label>] [--release]".to_string()
+    })?;
+    if use_stdin && !note_parts.is_empty() {
+        return Err("cannot combine positional note with --stdin".to_string());
     }
-    if release && ttl_secs.is_some() {
-        return Err("cannot combine --release with --ttl".to_string());
-    }
-    if token.is_some() && force && !release {
-        return Err("cannot combine --token with --force".to_string());
-    }
+    let note = if use_stdin {
+        Some(read_stdin_text()?)
+    } else if !note_parts.is_empty() {
+        Some(note_parts.join(" "))
+    } else {
+        None
+    };
 
-    let scope = resolve_task_scope(opts, mode, "claim")?;
+    let scope = resolve_task_scope(opts, mode, "progress")?;
+    let target_task = get_task(&opts.root, &id, scope.as_deref())?;
+    let repo_dir = repo_dir_for_project(&opts.root, &target_task.project);
+    let anchor = repo_dir.as_deref().and_then(capture_anchor);
+    let effective_owner = owner.unwrap_or_else(default_agent_owner);
+
+    let outcome = record_progress(
+        &opts.root,
+        &id,
+        Some(&effective_owner),
+        note,
+        anchor,
+        release,
+        scope.as_deref(),
+    )?;
 
     let show_thread = mode != AccessMode::Worker;
-    if release {
-        let released = release_task(&opts.root, id, token.as_deref(), force, scope.as_deref())?;
-        if opts.json {
-            println!("{}", released.to_json(show_thread).to_pretty_string());
-        } else {
-            println!(
-                "Released task `{}` (`@{}`) back to open: {}",
-                released.id, released.project, released.title
-            );
+    if opts.json {
+        let mut obj = outcome.task.to_json(show_thread);
+        if let JsonValue::Object(ref mut fields) = obj {
+            fields.push(("started".to_string(), JsonValue::Bool(outcome.started)));
+            fields.push(("entry".to_string(), outcome.entry.to_json(None)));
         }
+        println!("{}", obj.to_pretty_string());
+    } else if release {
+        println!(
+            "Released task `{}` (`@{}`) back to open: {}",
+            outcome.task.id, outcome.task.project, outcome.task.title
+        );
+    } else if outcome.started {
+        println!(
+            "Started task `{}` (`@{}`): {}",
+            outcome.task.id, outcome.task.project, outcome.task.title
+        );
     } else {
-        let effective_ttl = ttl_secs.unwrap_or(DEFAULT_CLAIM_TTL_SECS);
-        let outcome = claim_task(
-            &opts.root,
-            id,
-            &owner,
-            force,
-            Some(effective_ttl),
-            token.as_deref(),
-            scope.as_deref(),
-        )?;
-        let claimed = &outcome.task;
-        if opts.json {
-            let expired = claimed.is_claim_expired();
-            println!(
-                "{}",
-                JsonValue::obj(vec![
-                    ("id", JsonValue::Str(claimed.id.clone())),
-                    (
-                        "status",
-                        JsonValue::Str(claimed.status.as_str().to_string()),
-                    ),
-                    ("date", JsonValue::Str(claimed.date.clone())),
-                    (
-                        "created_at",
-                        JsonValue::opt_str(claimed.created_at.as_deref()),
-                    ),
-                    (
-                        "updated_at",
-                        JsonValue::opt_str(claimed.updated_at.as_deref()),
-                    ),
-                    ("project", JsonValue::Str(claimed.project.clone())),
-                    ("owner", JsonValue::opt_str(claimed.owner.as_deref())),
-                    (
-                        "claim_expires_at",
-                        JsonValue::opt_str(claimed.claim_expires_at.as_deref()),
-                    ),
-                    ("claim_expired", JsonValue::Bool(expired)),
-                    ("claim_token", JsonValue::Str(outcome.claim_token.clone())),
-                    ("renewed", JsonValue::Bool(outcome.renewed)),
-                    ("title", JsonValue::Str(claimed.title.clone())),
-                    ("body", JsonValue::opt_str(claimed.body.as_deref())),
-                    ("result", JsonValue::opt_str(claimed.result.as_deref())),
-                ])
-                .to_pretty_string()
-            );
-        } else {
-            let ttl_note = match claimed.claim_expires_at.as_deref() {
-                Some(exp) => {
-                    format!(
-                        ", TTL {}, expires at `{exp}`",
-                        format_duration_short(effective_ttl)
-                    )
-                }
-                None => String::new(),
-            };
-            let tok = &outcome.claim_token;
-            if outcome.renewed {
-                println!(
-                    "Renewed claim on task `{}` (`@{}`) (new token `{tok}`{ttl_note}): {}",
-                    claimed.id, claimed.project, claimed.title
-                );
-            } else if let Some(prev) = &outcome.took_over_expired_from {
-                println!(
-                    "Took over expired claim on task `{}` (`@{}`) from `{prev}` (token `{tok}`{ttl_note}): {}",
-                    claimed.id, claimed.project, claimed.title
-                );
-            } else {
-                println!(
-                    "Claimed task `{}` (`@{}`) (token `{tok}`{ttl_note}): {}",
-                    claimed.id, claimed.project, claimed.title
-                );
-            }
-        }
+        println!(
+            "Logged progress on task `{}` (`@{}`): {}",
+            outcome.task.id, outcome.task.project, outcome.task.title
+        );
     }
     Ok(())
 }
@@ -1668,9 +1589,7 @@ fn cmd_close(
     let mut resolution_set = false;
     let mut result: Option<String> = None;
     let mut result_stdin = false;
-    let mut token: Option<String> = None;
     let mut attach_paths: Vec<PathBuf> = Vec::new();
-    let mut force = false;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -1721,29 +1640,16 @@ fn cmd_close(
                     .ok_or_else(|| "missing value for --attach".to_string())?;
                 attach_paths.push(PathBuf::from(val));
             }
-            "--token" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| "missing value for --token".to_string())?;
-                token = Some(val.clone());
-            }
-            "--force" => force = true,
             other if id.is_none() => id = Some(other.to_string()),
             other => return Err(format!("unexpected argument '{other}'")),
         }
         idx += 1;
     }
-    if mode == AccessMode::Worker && force {
-        return Err(
-            "'--force' is disabled in non-interactive mode (policy.restrict_non_tty)".to_string(),
-        );
-    }
     if result.is_some() && result_stdin {
         return Err("cannot combine --result with --stdin".to_string());
     }
     let id = id.ok_or_else(|| {
-        "usage: gtd close <id> [--reject|--blocked] [--token <tok>] [--force] [--result <text>|--stdin] [--attach <file>]..."
+        "usage: gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]..."
             .to_string()
     })?;
     if result_stdin {
@@ -1766,8 +1672,6 @@ fn cmd_close(
         resolution,
         result,
         result_attachments,
-        token.as_deref(),
-        force,
         scope.as_deref(),
     )?;
     let show_thread = mode != AccessMode::Worker;
@@ -1982,114 +1886,71 @@ mod integration_tests {
         ])
         .unwrap();
 
-        // Minimum TTL < 1m is rejected
-        assert!(run(vec![
+        // Progress: start, append without touching TASKS.md, release preserving log, resume, close
+        run(vec![
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "claim".into(),
+            "progress".into(),
             tid1.clone(),
-            "--ttl".into(),
-            "10s".into(),
+            "starting".into(),
+            "feature".into(),
+            "--by".into(),
+            "codex".into(),
         ])
-        .is_err());
+        .unwrap();
+        assert_eq!(
+            get_task(&gtd_root, &tid1, None).unwrap().status,
+            TaskStatus::InProgress
+        );
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "-A".into(),
+            "progress".into(),
+            tid1.clone(),
+            "halfway".into(),
+            "--by".into(),
+            "codex".into(),
+        ])
+        .unwrap();
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "-A".into(),
+            "progress".into(),
+            tid1.clone(),
+            "--release".into(),
+            "pausing".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            get_task(&gtd_root, &tid1, None).unwrap().status,
+            TaskStatus::Open
+        );
+        // Progress log kept all 3 entries including release
+        assert_eq!(load_progress(&gtd_root, &tid1).unwrap().len(), 3);
 
         run(vec![
             "--root".into(),
             root_str.clone(),
             "-A".into(),
-            "claim".into(),
-            tid1.clone(),
-            "--by".into(),
-            "codex".into(),
-        ])
-        .unwrap();
-        let tok1 = get_task(&gtd_root, &tid1, None)
-            .unwrap()
-            .claim_token
-            .unwrap();
-        assert!(run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "claim".into(),
-            tid1.clone(),
-            "--by".into(),
-            "claude".into(),
-        ])
-        .is_err());
-        // Renew with token rotates to a new token
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "claim".into(),
-            tid1.clone(),
-            "--token".into(),
-            tok1.clone(),
-            "--ttl".into(),
-            "30m".into(),
-        ])
-        .unwrap();
-        let tok2 = get_task(&gtd_root, &tid1, None)
-            .unwrap()
-            .claim_token
-            .unwrap();
-        assert_ne!(tok1, tok2);
-        // Release requires current token
-        assert!(run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "claim".into(),
-            tid1.clone(),
-            "--release".into(),
-        ])
-        .is_err());
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "claim".into(),
-            tid1.clone(),
-            "--release".into(),
-            "--token".into(),
-            tok2,
-        ])
-        .unwrap();
-        run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "claim".into(),
+            "progress".into(),
             tid1.clone(),
             "--by".into(),
             "claude".into(),
         ])
         .unwrap();
-        let tok3 = get_task(&gtd_root, &tid1, None)
-            .unwrap()
-            .claim_token
-            .unwrap();
-        // Close requires current token when actively claimed
-        assert!(run(vec![
-            "--root".into(),
-            root_str.clone(),
-            "-A".into(),
-            "close".into(),
-            tid1.clone(),
-            "--result".into(),
-            "feature shipped".into(),
-        ])
-        .is_err());
+        assert_eq!(
+            get_task(&gtd_root, &tid1, None).unwrap().status,
+            TaskStatus::InProgress
+        );
         run(vec![
             "--root".into(),
             root_str.clone(),
             "-A".into(),
             "close".into(),
             tid1.clone(),
-            "--token".into(),
-            tok3,
             "--result".into(),
             "feature shipped".into(),
         ])
@@ -2157,14 +2018,6 @@ mod integration_tests {
                 root_str.clone(),
                 "tasks".into(),
                 "-A".into(),
-            ])
-            .is_err());
-            assert!(run(vec![
-                "--root".into(),
-                root_str.clone(),
-                "close".into(),
-                tid1.clone(),
-                "--force".into(),
             ])
             .is_err());
             assert!(run(vec![
@@ -2345,9 +2198,9 @@ mod integration_tests {
         };
         let cfg = Config::default();
 
-        // AdminNonTty cannot open, claim, or close even its own repo's tasks
+        // AdminNonTty cannot open, log progress, or close even its own repo's tasks
         assert!(cmd_show(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
-        assert!(cmd_claim(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
+        assert!(cmd_progress(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
         assert!(cmd_close(&opts, &cfg, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
         // AdminNonTty can filter global board by --thread, while Worker cannot
         let admin_all_opts = GlobalOpts {
@@ -2394,14 +2247,6 @@ mod integration_tests {
         assert!(rerouted.updated_at.is_some());
 
         // Verify machine-readable error code classification
-        assert_eq!(
-            classify_error_code("task 'abc123' is already claimed by 'codex'"),
-            "claim_conflict"
-        );
-        assert_eq!(
-            classify_error_code("invalid or stale claim token for task 'abc123'"),
-            "invalid_token"
-        );
         assert_eq!(
             classify_error_code("task 'abc123' is already blocked"),
             "already_closed"

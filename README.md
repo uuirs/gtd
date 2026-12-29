@@ -5,11 +5,17 @@
 ## Install
 
 ```sh
-cargo install --path .           # from a checkout
-cargo install gtd                # published release
+cargo install --path . --locked  # from a checkout
+gtd --version
 ```
 
-For a prebuilt macOS or Linux binary, see [install.sh](install.sh). Run `gtd --help` for commands or `gtd progress --help` for examples. Append `--json` for machine-readable output.
+After v0.1.0 is published, use `cargo install gtd --version 0.1.0 --locked` or run `sh install.sh` from a checkout for a prebuilt macOS or Linux binary. The script verifies SHA-256 and installs to `~/.local/bin` by default. Run `gtd --help` for commands or `gtd progress --help` for examples. Append `--json` for machine-readable output.
+
+## Connect an agent
+
+Give the agent access to `gtd` on PATH and run it in the project directory. Sessions need the same workspace (default `~/.gtd`, configurable with `GTD_ROOT`). Add the following to your project instructions, for example AGENTS.md or CLAUDE.md.
+
+> Run `gtd --json` to find active tasks and `gtd show <id>` to review a request. Start authorized work with `gtd progress <id>`. Before handing off, use `gtd progress <id> --release --stdin` with the result so far and the next check. Close completed work with `gtd close <id> --result "…"`. Use the CLI for all task access.
 
 ## Pick up unfinished work
 
@@ -73,7 +79,7 @@ Each destination gets a new ID and the original request and input attachments. Y
 
 ### Remove a project
 
-`gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and return or reply routes block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and clear return and reply routes to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
+In an interactive terminal, `gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and return or reply routes block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and clear return and reply routes to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
 
 ## Troubleshooting `gtd init`
 

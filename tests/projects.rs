@@ -529,7 +529,9 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     assert_eq!(fs::read_to_string(b.join("out/spec")).unwrap(), "shared");
     assert!(!success(cli(&b, &ws, &["repos"])).contains("alpha"));
     success(cli(&a, &ws, &["init", "--dir"]));
-    assert!(!cli(&b, &ws, &["ask", "--back", outbound_id, "old route?"]).status.success());
+    assert!(!cli(&b, &ws, &["ask", "--back", outbound_id, "old route?"])
+        .status
+        .success());
     assert!(success(cli(&b, &ws, &["--open"])).contains(outbound_id));
     success(cli(&b, &ws, &["close", other]));
     assert_eq!(run(&["--all"]).trim(), "[]");
@@ -549,7 +551,9 @@ fn close_is_final_even_under_contention() {
     fs::write(dir.join("proof.txt"), "original").unwrap();
     let check_error = |out: Output| {
         assert!(!out.status.success());
-        assert!(String::from_utf8(out.stderr).unwrap().contains("already_closed"));
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("already_closed"));
     };
     for flag in [None, Some("--reject"), Some("--blocked")] {
         let added = run(&["ask", "final"]);
@@ -559,7 +563,11 @@ fn close_is_final_even_under_contention() {
         run(&args);
         let before = run(&["show", id]);
         check_error(cli(&dir, &ws, &args));
-        check_error(cli(&dir, &ws, &["close", id, "--reject", "--result", "second"]));
+        check_error(cli(
+            &dir,
+            &ws,
+            &["close", id, "--reject", "--result", "second"],
+        ));
         assert_eq!(run(&["show", id]), before);
     }
     let added = run(&["ask", "race"]);
@@ -570,7 +578,11 @@ fn close_is_final_even_under_contention() {
         let second = close("second");
         let first = first.join().unwrap();
         assert_ne!(first.status.success(), second.status.success());
-        check_error(if first.status.success() { second } else { first });
+        check_error(if first.status.success() {
+            second
+        } else {
+            first
+        });
     });
     fs::remove_dir_all(base).unwrap();
 }
@@ -591,8 +603,12 @@ fn list_uses_log_time_without_rewriting_index() {
     let index = ws.join("TASKS.md");
     let before = fs::read(&index).unwrap();
     let log = ws.join("progress").join(format!("{id}.md"));
-    fs::File::options().write(true).open(&log).unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(7500)).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(7500))
+        .unwrap();
     assert!(list().contains("last report 2h"));
     run(&["progress", id, "next"]);
     let fresh = list();
@@ -614,13 +630,27 @@ fn clarification_returns_only_to_the_direct_sender() {
         fs::create_dir_all(dir).unwrap();
         success(cli(dir, &ws, &["init", "--dir"]));
     }
-    fs::write(ws.join("config.toml"), "[policy]\nadmin_repos = [\"coordinator\"]\n").unwrap();
+    fs::write(
+        ws.join("config.toml"),
+        "[policy]\nadmin_repos = [\"coordinator\"]\n",
+    )
+    .unwrap();
     let admin = |args: &[&str]| success(cli(&hq, &ws, args));
     let worker = |args: &[&str]| success(cli(&b, &ws, args));
     fs::write(a.join("spec"), "shared inputs").unwrap();
-    let request = success(cli(&a, &ws, &[
-        "ask", "-p", "coordinator", "Support operator", "--reply", "--attach", "spec",
-    ]));
+    let request = success(cli(
+        &a,
+        &ws,
+        &[
+            "ask",
+            "-p",
+            "coordinator",
+            "Support operator",
+            "--reply",
+            "--attach",
+            "spec",
+        ],
+    ));
     let id = task_id(&request);
     assert!(admin(&["show", id]).contains("\"from\": \"requester\""));
     admin(&["progress", id, "private routing note"]);
@@ -630,13 +660,23 @@ fn clarification_returns_only_to_the_direct_sender() {
     assert_ne!(child, id);
     let details = worker(&["show", child, "--export", "out"]);
     assert_eq!(fs::read(b.join("out/spec")).unwrap(), b"shared inputs");
-    for hidden in ["\"from\"", "coordinator", "requester", "private routing note", "\"thread\""] {
+    for hidden in [
+        "\"from\"",
+        "coordinator",
+        "requester",
+        "private routing note",
+        "\"thread\"",
+    ] {
         assert!(!details.contains(hidden), "{details}");
     }
-    assert!(!cli(&hq, &ws, &["ask", "--back", child, "other project"]).status.success());
+    assert!(!cli(&hq, &ws, &["ask", "--back", child, "other project"])
+        .status
+        .success());
     let blank = cli(&b, &ws, &["ask", "--back", child, "  "]);
     assert!(!blank.status.success());
-    assert!(String::from_utf8(blank.stderr).unwrap().contains("\"code\": \"invalid_argument\""));
+    assert!(String::from_utf8(blank.stderr)
+        .unwrap()
+        .contains("\"code\": \"invalid_argument\""));
     let question = ["ask", "--back", child, "Dynamic shapes?"];
     assert_eq!(success(cli_plain(&b, &ws, &question)),
         "Question submitted.\nTask returned to the requester for reconsideration.\nNo further action required.\n");
@@ -646,7 +686,10 @@ fn clarification_returns_only_to_the_direct_sender() {
     let pending = admin(&["--open"]);
     assert_eq!(pending.matches("[Clarification requested]").count(), 1);
     let feedback = admin(&["show", task_id(&pending), "--export", "returned"]);
-    assert_eq!(fs::read(hq.join("returned/spec")).unwrap(), b"shared inputs");
+    assert_eq!(
+        fs::read(hq.join("returned/spec")).unwrap(),
+        b"shared inputs"
+    );
     assert!(feedback.contains("Original request\\nSupport operator"));
     assert!(feedback.contains("Dynamic shapes?") && feedback.contains("\"from\": \"worker\""));
     assert!(feedback.contains(&format!("\"thread\": \"{id}\"")));
@@ -663,7 +706,9 @@ fn clarification_returns_only_to_the_direct_sender() {
     let local = worker(&["ask", "local task"]);
     let error = cli(&b, &ws, &["ask", "--back", task_id(&local), "why?"]);
     assert!(!error.status.success());
-    assert!(String::from_utf8(error.stderr).unwrap().contains("\"code\": \"no_external_requester\""));
+    assert!(String::from_utf8(error.stderr)
+        .unwrap()
+        .contains("\"code\": \"no_external_requester\""));
     assert!(worker(&["--open"]).contains("local task"));
     fs::remove_dir_all(base).unwrap();
 }
@@ -680,18 +725,36 @@ fn worker_can_recover_request_inputs_without_execution_history() {
     }
     fs::write(a.join("schema"), "v1").unwrap();
     let title = "x".repeat(256);
-    let request = success(cli(&a, &ws, &[
-        "ask", "-p", "backend", &title, "--body", "spec v1\nsecond line", "--attach", "schema",
-    ]));
+    let request = success(cli(
+        &a,
+        &ws,
+        &[
+            "ask",
+            "-p",
+            "backend",
+            &title,
+            "--body",
+            "spec v1\nsecond line",
+            "--attach",
+            "schema",
+        ],
+    ));
     let id = task_id(&request);
     fs::remove_file(a.join("schema")).unwrap();
     success(cli(&b, &ws, &["progress", id, "private attempt"]));
     success(cli(&b, &ws, &["ask", "--back", id, "which version?"]));
     let pending = success(cli(&a, &ws, &["--open"]));
-    let feedback = success(cli_plain(&a, &ws, &["show", task_id(&pending), "--export", "returned"]));
-    assert!(feedback.contains(&format!(
-        "Question\nwhich version?\n\nOriginal request\n{title}\n\nspec v1\nsecond line"
-    )), "{feedback}");
+    let feedback = success(cli_plain(
+        &a,
+        &ws,
+        &["show", task_id(&pending), "--export", "returned"],
+    ));
+    assert!(
+        feedback.contains(&format!(
+            "Question\nwhich version?\n\nOriginal request\n{title}\n\nspec v1\nsecond line"
+        )),
+        "{feedback}"
+    );
     assert!(!feedback.contains("private attempt") && !feedback.contains("backend"));
     assert_eq!(fs::read(a.join("returned/schema")).unwrap(), b"v1");
     assert_eq!(fs::read_dir(ws.join("attachments")).unwrap().count(), 1);
@@ -721,7 +784,13 @@ fn responses_end_the_exchange_and_local_work_stays_on_one_task() {
     };
     for action in ["question", "done", "blocked", "rejected"] {
         // A user-supplied prefix cannot change a request's kind.
-        let sent = client(&["ask", "-p", "backend", "[Clarification requested] API", "--reply"]);
+        let sent = client(&[
+            "ask",
+            "-p",
+            "backend",
+            "[Clarification requested] API",
+            "--reply",
+        ]);
         assert!(sent.contains("\"kind\": \"request\""));
         let id = task_id(&sent);
         match action {
@@ -735,13 +804,19 @@ fn responses_end_the_exchange_and_local_work_stays_on_one_task() {
         let response = task_id(&pending);
         client(&["progress", response, "reviewing"]);
         assert!(client(&["show", response]).contains("\"kind\": \"response\""));
-        let err = reject(&["ask", "--back", response, "v2 please"], "response_cannot_ask_back");
+        let err = reject(
+            &["ask", "--back", response, "v2 please"],
+            "response_cannot_ask_back",
+        );
         assert!(err.contains("gtd ask -p"));
         client(&["close", response]);
         assert_eq!(backend(&[]).trim(), "[]");
     }
     reject(&["ask", "local", "--reply"], "local_reply_not_allowed");
-    reject(&["ask", "local", "--reply-to", "client"], "local_reply_not_allowed");
+    reject(
+        &["ask", "local", "--reply-to", "client"],
+        "local_reply_not_allowed",
+    );
     let local = client(&["ask", "local"]);
     let id = task_id(&local);
     client(&["progress", id, "first attempt"]);

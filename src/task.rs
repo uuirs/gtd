@@ -486,7 +486,10 @@ pub fn store_attachment(
 
 // The last reference may have been removed between staging a file and taking the lock.
 fn check_stored_attachments(root: &Path, attachments: &[AttachmentRef]) -> Result<(), String> {
-    if attachments.iter().any(|a| !attachments_dir(root).join(&a.blob).is_file()) {
+    if attachments
+        .iter()
+        .any(|a| !attachments_dir(root).join(&a.blob).is_file())
+    {
         return Err("attachment no longer available; retry the operation".into());
     }
     Ok(())
@@ -529,8 +532,7 @@ pub fn export_task_attachments(
             }
         }
         let dst = dest_dir.join(&target_name);
-        fs::copy(&src, &dst)
-            .map_err(|e| format!("failed to export '{}': {e}", att.name))?;
+        fs::copy(&src, &dst).map_err(|e| format!("failed to export '{}': {e}", att.name))?;
         exported.push(dst);
         Ok(())
     };
@@ -556,9 +558,12 @@ pub fn progress_path(root: &Path, id: &str) -> PathBuf {
 pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Result<usize, String> {
     let _lock = TaskLock::acquire(root)?;
     let mut projects = crate::registry::load_registry(root)?;
-    let pos = projects.iter().position(|p| p.name == name)
+    let pos = projects
+        .iter()
+        .position(|p| p.name == name)
         .ok_or_else(|| format!("project '{name}' is not registered"))?;
-    let (removed, mut kept): (Vec<_>, Vec<_>) = load_tasks(root)?.into_iter()
+    let (removed, mut kept): (Vec<_>, Vec<_>) = load_tasks(root)?
+        .into_iter()
         .partition(|t| t.project == name);
     let mut pending = 0;
     for task in &mut kept {
@@ -598,8 +603,15 @@ pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Resul
                 blobs.remove(&att.blob);
             }
         }
-        files.extend(blobs.into_iter().map(|blob| attachments_dir(root).join(blob)));
-        if files.iter().any(|p| p.parent().is_some_and(Path::is_symlink)) {
+        files.extend(
+            blobs
+                .into_iter()
+                .map(|blob| attachments_dir(root).join(blob)),
+        );
+        if files
+            .iter()
+            .any(|p| p.parent().is_some_and(Path::is_symlink))
+        {
             return Err("cannot remove task data through a symlink".into());
         }
         // Commit the index first so interruption never leaves tasks without a registered owner.
@@ -715,10 +727,20 @@ fn generate_task_id(root: &Path, items: &[TaskItem], project: &str, title: &str)
             .unwrap_or(0);
         let mut hasher = Sha256::new();
         hasher.update(
-            format!("{}:{}:{}:{}:{}", std::process::id(), nanos, seq, project, title).as_bytes(),
+            format!(
+                "{}:{}:{}:{}:{}",
+                std::process::id(),
+                nanos,
+                seq,
+                project,
+                title
+            )
+            .as_bytes(),
         );
         let candidate: String = hasher.finalize_hex().chars().take(6).collect();
-        if !items.iter().any(|it| ids_match(&it.id, &candidate)) && !progress_path(root, &candidate).exists() {
+        if !items.iter().any(|it| ids_match(&it.id, &candidate))
+            && !progress_path(root, &candidate).exists()
+        {
             return candidate;
         }
     }
@@ -826,7 +848,12 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
 
     let _lock = TaskLock::acquire(root)?;
     check_stored_attachments(root, &params.attachments)?;
-    require_registered(root, std::iter::once(&params.project).chain(&params.from).chain(&reply_to))?;
+    require_registered(
+        root,
+        std::iter::once(&params.project)
+            .chain(&params.from)
+            .chain(&reply_to),
+    )?;
     let mut items = load_tasks(root)?;
     let id = generate_task_id(root, &items, &params.project, &trimmed);
     let now_ts = now_rfc3339_utc();
@@ -874,7 +901,9 @@ fn format_progress_marker(entry: &ProgressEntry) -> String {
     s
 }
 
-fn parse_progress_marker(meta_line: &str) -> Option<(String, ProgressEvent, Option<String>, Option<CodeAnchor>)> {
+fn parse_progress_marker(
+    meta_line: &str,
+) -> Option<(String, ProgressEvent, Option<String>, Option<CodeAnchor>)> {
     let inner = meta_line.trim().strip_suffix("-->")?.trim();
     let mut at = None;
     let mut event = ProgressEvent::Progress;
@@ -1009,7 +1038,8 @@ pub fn record_progress(
     // Serialize the append with removal, close and forwarding, even without an index rewrite.
     let _lock = TaskLock::acquire(root)?;
     let mut items = load_tasks(root)?;
-    let current = items.iter_mut()
+    let current = items
+        .iter_mut()
         .find(|it| ids_match(&it.id, id) && scope_project.is_none_or(|p| p == it.project))
         .ok_or_else(|| format!("task '{id}' not found"))?;
     if current.status.is_closed() {
@@ -1105,7 +1135,10 @@ pub fn close_task(
     }
 
     if items[pos].status.is_closed() {
-        return Err(format!("task '{id}' is already {}", items[pos].status.as_str()));
+        return Err(format!(
+            "task '{id}' is already {}",
+            items[pos].status.as_str()
+        ));
     }
     // A clarification goes only to the direct sender, even with multiple result subscribers.
     let recipients = if resolution == CloseResolution::AskBack {
@@ -1115,7 +1148,9 @@ pub fn close_task(
         if cleaned_result.is_none() {
             return Err("question cannot be empty".into());
         }
-        let sender = items[pos].from.as_ref()
+        let sender = items[pos]
+            .from
+            .as_ref()
             .filter(|alias| **alias != items[pos].project)
             .ok_or(NO_EXTERNAL_REQUESTER)?;
         check_stored_attachments(root, &items[pos].attachments)?;
@@ -1144,20 +1179,26 @@ pub fn close_task(
         let date: String = now_ts.chars().take(10).collect();
         let prefix = resolution.reply_prefix();
         let reply_title: String = format!("[{prefix}] {}", updated.title)
-            .chars().take(MAX_TITLE_CHARS).collect();
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect();
         let (reply_body, attachments) = if resolution == CloseResolution::AskBack {
             // Include the full title here because the prefixed display title may be truncated.
             let question = updated.result.as_deref().expect("validated question");
-            let mut body = format!("Question\n{question}\n\nOriginal request\n{}", updated.title);
+            let mut body = format!(
+                "Question\n{question}\n\nOriginal request\n{}",
+                updated.title
+            );
             if let Some(details) = &updated.body {
                 body.push_str("\n\n");
                 body.push_str(details);
             }
             (body, &updated.attachments)
         } else {
-            let body = updated.result.clone().unwrap_or_else(|| {
-                format!("Task closed as {}.", updated.status.as_str())
-            });
+            let body = updated
+                .result
+                .clone()
+                .unwrap_or_else(|| format!("Task closed as {}.", updated.status.as_str()));
             (body, &updated.result_attachments)
         };
         let thread_id = updated.effective_thread().to_string();
@@ -1250,10 +1291,15 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     let source_id = items[pos].id.clone();
     let source_project = items[pos].project.clone();
 
-    if targets.len() == 1 && targets[0] == source_project && cleaned_title.is_none()
-        && params.inherit_reply && params.extra_reply_to.is_empty()
+    if targets.len() == 1
+        && targets[0] == source_project
+        && cleaned_title.is_none()
+        && params.inherit_reply
+        && params.extra_reply_to.is_empty()
     {
-        return Err(format!("task '{source_id}' is already in project '{source_project}'"));
+        return Err(format!(
+            "task '{source_id}' is already in project '{source_project}'"
+        ));
     }
     let mut merged_reply_to = if params.inherit_reply {
         items[pos].reply_to.clone()
@@ -1267,7 +1313,10 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
-    require_registered(root, targets.iter().chain(&merged_reply_to).chain(&params.from))?;
+    require_registered(
+        root,
+        targets.iter().chain(&merged_reply_to).chain(&params.from),
+    )?;
     let now_ts = now_rfc3339_utc();
     let src = items[pos].clone();
     let inherited_thread = src.effective_thread().to_string();
@@ -1406,18 +1455,15 @@ fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
                     }
                     continue;
                 } else if let Some(val) = indented.strip_prefix("from:") {
-                    current.from = parse_backtick_token(val.trim()).map(|(alias, _)| alias.to_string());
+                    current.from =
+                        parse_backtick_token(val.trim()).map(|(alias, _)| alias.to_string());
                     continue;
                 } else if let Some(val) = indented.strip_prefix("reply_to:") {
                     for part in val.split(',') {
                         let v = part.trim();
-                        let raw = parse_backtick_token(v)
-                            .map(|(tok, _)| tok)
-                            .unwrap_or(v);
+                        let raw = parse_backtick_token(v).map(|(tok, _)| tok).unwrap_or(v);
                         let cleaned = raw.strip_prefix('@').unwrap_or(raw).trim();
-                        if !cleaned.is_empty()
-                            && !current.reply_to.iter().any(|r| r == cleaned)
-                        {
+                        if !cleaned.is_empty() && !current.reply_to.iter().any(|r| r == cleaned) {
                             current.reply_to.push(cleaned.to_string());
                         }
                     }
@@ -1558,19 +1604,27 @@ mod tests {
 
     fn register(root: &Path, names: &[&str]) {
         fs::create_dir_all(root).unwrap();
-        let entries: Vec<_> = names.iter().map(|name| crate::registry::ProjectEntry {
-            name: name.to_string(),
-            path: root.join(name),
-            explicit_dir: true,
-            tags: vec![],
-        }).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| crate::registry::ProjectEntry {
+                name: name.to_string(),
+                path: root.join(name),
+                explicit_dir: true,
+                tags: vec![],
+            })
+            .collect();
         crate::registry::save_registry(root, &entries).unwrap();
     }
 
     #[test]
     fn project_is_required_on_disk() {
-        for line in ["- [ ] `abc123` no project", "- [ ] `abc123` `2026-01-01` `@` empty"] {
-            assert!(parse_tasks_md(line).unwrap_err().contains("missing project"));
+        for line in [
+            "- [ ] `abc123` no project",
+            "- [ ] `abc123` `2026-01-01` `@` empty",
+        ] {
+            assert!(parse_tasks_md(line)
+                .unwrap_err()
+                .contains("missing project"));
         }
     }
 
@@ -1701,7 +1755,16 @@ mod tests {
         assert_eq!(p1.entry.event, ProgressEvent::Progress);
         assert_eq!(p1.entry.anchor, Some(anchor1.clone()));
         // Cross-project progress is rejected
-        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("other")).is_err());
+        assert!(record_progress(
+            &dir,
+            &t1.id,
+            Some("codex"),
+            None,
+            None,
+            false,
+            Some("other")
+        )
+        .is_err());
 
         // Second progress entry on in_progress task appends to progress/<id>.md without rewriting TASKS.md
         let tasks_before = fs::read_to_string(tasks_path(&dir)).unwrap();
@@ -1734,7 +1797,9 @@ mod tests {
         assert_eq!(r1.entry.event, ProgressEvent::Release);
 
         // Releasing an open task fails
-        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, true, Some("sam")).is_err());
+        assert!(
+            record_progress(&dir, &t1.id, Some("codex"), None, None, true, Some("sam")).is_err()
+        );
 
         // Progress log kept all 3 entries intact
         let entries = load_progress(&dir, &t1.id).unwrap();
@@ -1754,7 +1819,8 @@ mod tests {
         let stored_att = store_attachment(&dir, &src_att, 1024 * 1024).unwrap();
         assert_eq!(stored_att.name, "preview.png");
 
-        let p3 = record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).unwrap();
+        let p3 =
+            record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).unwrap();
         assert!(p3.started);
         assert_eq!(p3.task.status, TaskStatus::InProgress);
 
@@ -1786,16 +1852,26 @@ mod tests {
 
         // Export attachments to a temp dir
         let export_dir = dir.join("exported");
-        let exported = export_task_attachments(&dir, &reply, &export_dir).unwrap();
+        let exported = export_task_attachments(&dir, reply, &export_dir).unwrap();
         assert_eq!(exported.len(), 1);
         assert_eq!(fs::read(&exported[0]).unwrap(), b"\x89PNGfake-image-bytes");
 
         // Closed task rejects new progress
-        assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).is_err());
+        assert!(
+            record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).is_err()
+        );
 
         // Closing an already-closed task does not duplicate the auto-reply
         let before = load_tasks(&dir).unwrap().len();
-        assert!(close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), Some("sam")).is_err());
+        assert!(close_task(
+            &dir,
+            &t1.id,
+            CloseResolution::Done,
+            None,
+            Vec::new(),
+            Some("sam")
+        )
+        .is_err());
         assert_eq!(load_tasks(&dir).unwrap().len(), before);
 
         // Counts only include open & in_progress
@@ -1852,7 +1928,16 @@ mod tests {
         )
         .unwrap();
 
-        record_progress(&dir, &t.id, Some("worker-b"), Some("checking".into()), None, false, Some("b")).unwrap();
+        record_progress(
+            &dir,
+            &t.id,
+            Some("worker-b"),
+            Some("checking".into()),
+            None,
+            false,
+            Some("b"),
+        )
+        .unwrap();
 
         let fwd = forward_task(
             &dir,
@@ -1864,12 +1949,15 @@ mod tests {
                 extra_reply_to: Vec::new(),
                 new_title: None,
                 scope_project: Some("b".into()),
-            }
+            },
         )
         .unwrap();
         assert_eq!(fwd.tasks.len(), 1);
         assert_ne!(fwd.tasks[0].id, t.id);
-        assert_eq!(get_task(&dir, &t.id, None).unwrap().status, TaskStatus::InProgress);
+        assert_eq!(
+            get_task(&dir, &t.id, None).unwrap().status,
+            TaskStatus::InProgress
+        );
         assert_eq!(fwd.tasks[0].project, "c");
         assert_eq!(fwd.tasks[0].from.as_deref(), Some("b"));
         assert!(fwd.tasks[0].git_head.is_none());
@@ -1890,11 +1978,14 @@ mod tests {
                 extra_reply_to: vec!["hq".into()],
                 new_title: Some("fix login timeout (routed to d)".into()),
                 scope_project: None,
-            }
+            },
         )
         .unwrap();
         assert_eq!(fwd2.tasks[0].project, "d");
-        assert_eq!(fwd2.tasks[0].reply_to, vec!["a".to_string(), "hq".to_string()]);
+        assert_eq!(
+            fwd2.tasks[0].reply_to,
+            vec!["a".to_string(), "hq".to_string()]
+        );
 
         // D closes as blocked -> notifies BOTH a and hq with [blocked @d#...] and inherits thread_id
         let closed = close_task(
@@ -1908,13 +1999,23 @@ mod tests {
         .unwrap();
         assert_eq!(closed.task.status, TaskStatus::Blocked);
         assert_eq!(closed.reply_tasks.len(), 2);
-        let reply_projects: Vec<&str> = closed.reply_tasks.iter().map(|r| r.project.as_str()).collect();
+        let reply_projects: Vec<&str> = closed
+            .reply_tasks
+            .iter()
+            .map(|r| r.project.as_str())
+            .collect();
         assert_eq!(reply_projects, vec!["a", "hq"]);
         assert!(closed.reply_tasks[0].title.starts_with("[blocked]"));
         assert_eq!(closed.reply_tasks[0].effective_thread(), t.id);
         assert_eq!(closed.reply_tasks[1].effective_thread(), t.id);
-        assert_eq!(closed.reply_tasks[0].body.as_deref(), Some("missing webhook secret spec"));
-        assert_eq!(closed.reply_tasks[1].body.as_deref(), Some("missing webhook secret spec"));
+        assert_eq!(
+            closed.reply_tasks[0].body.as_deref(),
+            Some("missing webhook secret spec")
+        );
+        assert_eq!(
+            closed.reply_tasks[1].body.as_deref(),
+            Some("missing webhook secret spec")
+        );
         assert_eq!(closed.reply_tasks[0].attachments.len(), 1);
         assert_eq!(closed.reply_tasks[1].attachments.len(), 1);
 
@@ -1945,7 +2046,7 @@ mod tests {
                 extra_reply_to: vec!["hq".into()],
                 new_title: None,
                 scope_project: None,
-            }
+            },
         )
         .unwrap();
         assert_eq!(fanout.tasks.len(), 2);
@@ -1954,8 +2055,14 @@ mod tests {
         assert_ne!(fanout.tasks[0].id, fanout.tasks[1].id);
         assert_eq!(fanout.tasks[0].effective_thread(), t.id);
         assert_eq!(fanout.tasks[1].effective_thread(), t.id);
-        assert_eq!(fanout.tasks[0].body.as_deref(), Some("missing webhook secret spec"));
-        assert_eq!(fanout.tasks[1].body.as_deref(), Some("missing webhook secret spec"));
+        assert_eq!(
+            fanout.tasks[0].body.as_deref(),
+            Some("missing webhook secret spec")
+        );
+        assert_eq!(
+            fanout.tasks[1].body.as_deref(),
+            Some("missing webhook secret spec")
+        );
         assert_eq!(fanout.tasks[0].attachments.len(), 1);
         assert_eq!(fanout.tasks[1].attachments.len(), 1);
         assert_eq!(fanout.tasks[0].reply_to, vec!["hq".to_string()]);

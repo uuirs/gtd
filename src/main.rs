@@ -733,7 +733,13 @@ fn cmd_ask(
             scope.as_deref(),
         )?;
         if opts.json {
-            println!("{}", outcome.task.to_json(mode != AccessMode::Worker).to_pretty_string());
+            println!(
+                "{}",
+                outcome
+                    .task
+                    .to_json(mode != AccessMode::Worker)
+                    .to_pretty_string()
+            );
         } else {
             println!("Question submitted.");
             println!("Task returned to the requester for reconsideration.");
@@ -870,7 +876,9 @@ fn cmd_ask(
     let item = add_task(
         &opts.root,
         AddTaskParams {
-            from: cwd_entry.map(|entry| entry.name).filter(|name| name != &project),
+            from: cwd_entry
+                .map(|entry| entry.name)
+                .filter(|name| name != &project),
             project,
             title,
             thread,
@@ -1340,9 +1348,14 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
                     .and_then(|meta| meta.modified().ok())
                     .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|age| age.as_secs() as i64);
-                let timestamp = reported.or_else(|| it.updated_at.as_deref().and_then(parse_rfc3339_utc));
+                let timestamp =
+                    reported.or_else(|| it.updated_at.as_deref().and_then(parse_rfc3339_utc));
                 if let Some(ts) = timestamp {
-                    let label = if reported.is_some() { "last report" } else { "updated" };
+                    let label = if reported.is_some() {
+                        "last report"
+                    } else {
+                        "updated"
+                    };
                     let elapsed = format_duration_short((now_unix_secs() - ts).max(1));
                     format!(" [by:{who}, {label} {elapsed} ago]")
                 } else {

@@ -60,12 +60,13 @@ use crate::config::{write_default_config_if_missing, Config};
 use crate::git_ro::{capture_anchor, detect_git_worktree, eval_anchor, format_anchor_desc};
 use crate::json::JsonValue;
 use crate::registry::{
-    load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
+    load_registry, registry_path, require_registered, save_registry, validate_project_name,
+    ProjectEntry,
 };
 use crate::task::{
     add_task, close_task, counts_by_project, export_task_attachments, forward_task, get_task,
-    load_progress, load_tasks, prune_orphan_attachments, prune_orphan_progress, record_progress,
-    store_attachment, AddTaskParams, CloseResolution, ForwardTaskParams, ProgressEvent, TaskStatus,
+    load_progress, load_tasks, record_progress, store_attachment, AddTaskParams, CloseResolution,
+    ForwardTaskParams, ProgressEvent, TaskStatus,
 };
 use crate::time::{format_duration_short, now_unix_secs, parse_rfc3339_utc};
 
@@ -252,15 +253,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
 
     match positional[0].as_str() {
         "repos" => cmd_repos(&opts, &positional[1..]),
-        "prune" => {
-            if restricted {
-                return Err(
-                    "'prune' is disabled in non-interactive mode (policy.restrict_non_tty)"
-                        .to_string(),
-                );
-            }
-            cmd_prune(&opts, &positional[1..])
-        }
+        "remove" => cmd_remove(&opts, &positional[1..], mode),
         "add" => cmd_add(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
@@ -271,8 +264,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
 }
 
-fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
-    let existed = root.exists();
+fn ensure_workspace_initialized(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("failed to create {}: {e}", root.display()))?;
 
     let gitignore_path = root.join(".gitignore");
@@ -291,7 +283,7 @@ fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
         save_registry(root, &[])?;
     }
 
-    Ok(existed)
+    Ok(())
 }
 
 fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
@@ -346,7 +338,9 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         }
     };
 
-    let ws_existed = ensure_workspace_initialized(&opts.root)?;
+    let ws_existed = opts.root.exists();
+    let _lock = task::TaskLock::acquire(&opts.root)?;
+    ensure_workspace_initialized(&opts.root)?;
     let Some(main_repo_root) =
         main_repo_root.filter(|path| opts.root.canonicalize().ok().as_ref() != Some(path))
     else {
@@ -450,7 +444,7 @@ fn sanitize_discovered_name(raw_name: &str) -> String {
     raw_name
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c.is_whitespace() || c.is_control() {
+            if matches!(c, '/' | '\\' | '`' | ',') || c.is_whitespace() || c.is_control() {
                 '-'
             } else {
                 c
@@ -543,6 +537,15 @@ fn project_for_dir(
     };
     if !register {
         return Ok(Some(entry));
+    }
+    // Another process may have registered a project during Git discovery.
+    let _lock = task::TaskLock::acquire(root)?;
+    entries = load_registry(root)?;
+    if let Some(existing) = entries.iter().find(|e| e.path == entry.path) {
+        return Ok(Some(existing.clone()));
+    }
+    if entries.iter().any(|e| e.name == entry.name) {
+        return Err(format!("project '{}' is already registered", entry.name));
     }
     entries.push(entry.clone());
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -645,73 +648,36 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
-    let mut dry_run = false;
-    for arg in args {
-        match arg.as_str() {
-            "--dry-run" => dry_run = true,
-            other => return Err(format!("unexpected argument '{other}'")),
-        }
+fn cmd_remove(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    if mode == AccessMode::Worker {
+        return Err("'remove' is disabled in worker mode".into());
     }
-
-    let entries = load_registry(&opts.root)?;
-    let mut kept = Vec::with_capacity(entries.len());
-    let mut pruned = Vec::new();
-    for entry in entries {
-        // Keep the alias reserved so a redirected target cannot inherit old tasks.
-        if entry.redirected() || entry.valid() {
-            kept.push(entry);
-        } else {
-            pruned.push(entry);
-        }
+    let usage = "usage: gtd remove <project> [--with-tasks]";
+    let (name, with_tasks) = match args {
+        [name] => (name, false),
+        [name, flag] if flag == "--with-tasks" => (name, true),
+        [flag, name] if flag == "--with-tasks" => (name, true),
+        _ => return Err(usage.into()),
+    };
+    if name.starts_with('-') || opts.all || opts.all_projects {
+        return Err(usage.into());
     }
-
-    if !dry_run && !pruned.is_empty() {
-        save_registry(&opts.root, &kept)?;
+    validate_project_name(name)?;
+    if with_tasks && mode == AccessMode::AdminNonTty {
+        enforce_restricted_repo_target(&opts.root, Some(name), "remove --with-tasks")?;
     }
-    let pruned_attachments = prune_orphan_attachments(&opts.root, dry_run)?;
-    let pruned_progress = prune_orphan_progress(&opts.root, dry_run)?;
-
+    let removed = task::remove_project(&opts.root, name, with_tasks)?;
     if opts.json {
         println!(
             "{}",
             JsonValue::obj(vec![
-                ("dry_run", JsonValue::Bool(dry_run)),
-                (
-                    "pruned_attachments",
-                    JsonValue::Uint(pruned_attachments as u64),
-                ),
-                ("pruned_progress", JsonValue::Uint(pruned_progress as u64)),
-                (
-                    "pruned",
-                    JsonValue::Array(
-                        pruned
-                            .iter()
-                            .map(|e| {
-                                JsonValue::obj(vec![("name", JsonValue::Str(e.name.clone()))])
-                            })
-                            .collect(),
-                    ),
-                ),
+                ("project", JsonValue::Str(name.clone())),
+                ("removed_tasks", JsonValue::Uint(removed as u64)),
             ])
             .to_pretty_string()
         );
-    } else if pruned.is_empty() && pruned_attachments == 0 && pruned_progress == 0 {
-        println!("Nothing to prune.");
     } else {
-        let verb = if dry_run { "Would prune" } else { "Pruned" };
-        if !pruned.is_empty() {
-            println!("{verb} {} invalid repo(s):", pruned.len());
-            for e in &pruned {
-                println!("- `{}`", e.name);
-            }
-        }
-        if pruned_attachments > 0 {
-            println!("{verb} {pruned_attachments} orphaned attachment blob(s).");
-        }
-        if pruned_progress > 0 {
-            println!("{verb} {pruned_progress} orphaned progress log(s).");
-        }
+        println!("Unregistered `{name}`. Deleted {removed} task(s). Project files unchanged.");
     }
     Ok(())
 }
@@ -834,8 +800,7 @@ fn cmd_add(
         entry.name.clone()
     } else {
         return Err(
-            "outside a Git repository or registered directory; pass -p <project> (or -p global)"
-                .to_string(),
+            "outside a Git repository or registered directory; pass -p <project>".to_string(),
         );
     };
 
@@ -856,6 +821,10 @@ fn cmd_add(
         reply_to.push(entry.name.clone());
     }
 
+    // Fail before reading stdin or copying attachments. Recheck under the write lock.
+    if body_stdin || !attach_paths.is_empty() {
+        require_registered(&opts.root, std::iter::once(&project).chain(&reply_to))?;
+    }
     if body_stdin {
         body = Some(read_stdin_text()?);
     }
@@ -966,7 +935,16 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
             };
             Some(entry.name.clone())
         }
-        AccessMode::AdminNonTty | AccessMode::Full => None,
+        AccessMode::AdminNonTty => {
+            let entry = cwd_entry.ok_or("cannot access repo outside the coordinator project")?;
+            // An incoming blind transfer would become readable with local show.
+            // Scope the source under the same lock that applies the transfer.
+            targets
+                .iter()
+                .any(|t| t.trim() == entry.name)
+                .then_some(entry.name)
+        }
+        AccessMode::Full => None,
     };
 
     let outcome = forward_task(
@@ -1040,12 +1018,6 @@ fn resolve_task_scope(
 }
 
 fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
-    if mode == AccessMode::AdminNonTty {
-        return Err(
-            "'show' is disabled in coordinator mode (admin inspects titles via 'tasks -A' and forwards via 'forward')"
-                .to_string(),
-        );
-    }
     let mut id: Option<String> = None;
     let mut do_export = false;
     let mut export_dir: Option<PathBuf> = None;
@@ -1384,12 +1356,6 @@ fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
 }
 
 fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
-    if mode == AccessMode::AdminNonTty {
-        return Err(
-            "'progress' is disabled in coordinator mode (admin forwards tasks via 'forward')"
-                .to_string(),
-        );
-    }
     let mut id: Option<String> = None;
     let mut note_parts: Vec<String> = Vec::new();
     let mut use_stdin = false;
@@ -1478,12 +1444,6 @@ fn cmd_close(
     args: &[String],
     mode: AccessMode,
 ) -> Result<(), String> {
-    if mode == AccessMode::AdminNonTty {
-        return Err(
-            "'close' is disabled in coordinator mode (admin forwards tasks via 'forward'; final replies are closed by a human)"
-                .to_string(),
-        );
-    }
     let mut id: Option<String> = None;
     let mut resolution = None;
     let mut result: Option<String> = None;
@@ -1531,6 +1491,10 @@ fn cmd_close(
         "usage: gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]..."
             .to_string()
     })?;
+    let scope = resolve_task_scope(opts, mode, "close")?;
+    if !attach_paths.is_empty() {
+        get_task(&opts.root, &id, scope.as_deref())?;
+    }
     if result_stdin {
         result = Some(read_stdin_text()?);
     }
@@ -1544,7 +1508,6 @@ fn cmd_close(
         )?);
     }
 
-    let scope = resolve_task_scope(opts, mode, "close")?;
     let outcome = close_task(
         &opts.root,
         &id,
@@ -1863,7 +1826,7 @@ mod integration_tests {
         ])
         .unwrap();
 
-        // 8. Repo listing & pruning: `repos`, `prune`
+        // 8. Project listing and explicit removal
         run(vec![
             "--root".into(),
             root_str.clone(),
@@ -1872,7 +1835,7 @@ mod integration_tests {
         ])
         .unwrap();
 
-        // Explicit directories survive prune, including stale redirect reservations.
+        // Redirected directories remain reserved until explicitly removed.
         run(vec![
             "--root".into(),
             root_str.clone(),
@@ -1881,7 +1844,6 @@ mod integration_tests {
             fresh_dir.to_string_lossy().into_owned(),
         ])
         .unwrap();
-        run(vec!["--root".into(), root_str.clone(), "prune".into()]).unwrap();
         assert!(
             find_project(&gtd_root, "fresh_non_git_repo")
                 .unwrap()
@@ -1891,31 +1853,40 @@ mod integration_tests {
         {
             fs::remove_dir(&fresh_dir).unwrap();
             std::os::unix::fs::symlink(&repo_dir, &fresh_dir).unwrap();
-            run(vec!["--root".into(), root_str.clone(), "prune".into()]).unwrap();
             assert!(load_registry(&gtd_root)
                 .unwrap()
                 .iter()
                 .any(|e| e.name == "fresh_non_git_repo" && !e.valid()));
         }
 
-        // prune removes invalid entries after target path disappears
+        // Removing one missing project never unregisters other unavailable projects.
         fs::remove_dir_all(&auto_repo_dir).unwrap();
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "prune".into(),
-            "--dry-run".into(),
+            "remove".into(),
+            "auto_discovered_repo".into(),
         ])
         .unwrap();
-        assert!(find_project(&gtd_root, "auto_discovered_repo").is_ok());
-        run(vec!["--root".into(), root_str.clone(), "prune".into()]).unwrap();
         assert!(find_project(&gtd_root, "auto_discovered_repo").is_err());
+        assert!(load_registry(&gtd_root)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "fresh_non_git_repo"));
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "remove".into(),
+            "fresh_non_git_repo".into(),
+        ])
+        .unwrap();
+        assert!(repo_dir.join("README.md").exists());
 
         assert!(validate_project_name("\u{6d4b}\u{8bd5}-app").is_ok());
         assert!(validate_project_name("../escape").is_err());
         assert!(validate_project_name("a/b").is_err());
 
-        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, prune and cross-repo task reads
+        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, remove and cross-repo task reads
         fs::write(
             &cfg_file,
             "[policy]\nrequire_human_env = true\nadmin_repos = [\"hq\"]\n",
@@ -1923,7 +1894,13 @@ mod integration_tests {
         .unwrap();
         if env::var("GTD_HUMAN").ok().as_deref() != Some("1") {
             assert!(run(vec!["--root".into(), root_str.clone(), "repos".into()]).is_ok());
-            assert!(run(vec!["--root".into(), root_str.clone(), "prune".into()]).is_err());
+            assert!(run(vec![
+                "--root".into(),
+                root_str.clone(),
+                "remove".into(),
+                "sample_repo".into()
+            ])
+            .is_err());
             assert!(run(vec![
                 "--root".into(),
                 root_str.clone(),
@@ -2046,7 +2023,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_admin_transparent_proxy_policy() {
+    fn test_admin_board_and_routing() {
         let base = env::temp_dir().join(format!("gtd_admin_proxy_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let gtd_root = base.join("gtd_ws");
@@ -2107,12 +2084,6 @@ mod integration_tests {
             all: false,
             all_projects: false,
         };
-        let cfg = Config::default();
-
-        // AdminNonTty cannot open, log progress, or close even its own repo's tasks
-        assert!(cmd_show(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
-        assert!(cmd_progress(&opts, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
-        assert!(cmd_close(&opts, &cfg, &[t.id.clone()], AccessMode::AdminNonTty).is_err());
         // AdminNonTty can filter global board by --thread, while Worker cannot
         let admin_all_opts = GlobalOpts {
             root: gtd_root.clone(),
@@ -2132,30 +2103,6 @@ mod integration_tests {
             AccessMode::Worker,
         )
         .is_err());
-
-        // AdminNonTty can transparently forward without opening body, preserving reply_to=[svc_a]
-        cmd_forward(
-            &opts,
-            &[t.id.clone(), "svc_b".into()],
-            AccessMode::AdminNonTty,
-        )
-        .unwrap();
-        let moved = get_task(&gtd_root, &t.id, Some("svc_b")).unwrap();
-        assert_eq!(moved.body.as_deref(), Some("confidential payload"));
-        assert_eq!(moved.reply_to, vec!["svc_a".to_string()]);
-
-        // AdminNonTty can also re-route an unclaimed task already in svc_b to svc_a
-        cmd_forward(
-            &opts,
-            &[t.id.clone(), "svc_a".into()],
-            AccessMode::AdminNonTty,
-        )
-        .unwrap();
-        let rerouted = get_task(&gtd_root, &t.id, Some("svc_a")).unwrap();
-        assert_eq!(rerouted.body.as_deref(), Some("confidential payload"));
-        assert!(rerouted.reply_to.is_empty());
-        assert!(rerouted.created_at.is_some());
-        assert!(rerouted.updated_at.is_some());
 
         // Verify machine-readable error code classification
         assert_eq!(

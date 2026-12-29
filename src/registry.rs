@@ -29,9 +29,27 @@ pub fn save_registry(root: &Path, entries: &[ProjectEntry]) -> Result<(), String
     crate::atomic_write(&path, &content)
 }
 
+/// Registration, not current disk availability, determines whether a queue exists.
+pub fn require_registered<'a>(
+    root: &Path,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Result<(), String> {
+    let entries = load_registry(root)?;
+    for name in names {
+        validate_project_name(name)?;
+        if !entries.iter().any(|entry| entry.name == *name) {
+            return Err(format!("project '{name}' is not registered"));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_project_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("project name cannot be empty".to_string());
+    }
+    if name.contains(['`', ',']) {
+        return Err("invalid project name: backticks and commas are reserved".into());
     }
     if name == "." || name == ".." || name.contains("..") {
         return Err(format!(

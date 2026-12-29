@@ -44,9 +44,13 @@ gtd repos
 gtd add -p notes "Review the draft" --reply
 ```
 
-A reply creates a task in the requesting project on close. Use `gtd forward --help` for forwarding. Non-interactive workers can send tasks outward but read only their current project's tasks.
+Every task belongs to a registered project. Check aliases with `gtd repos`. If any destination or reply recipient is unregistered, the entire dispatch fails. A reply creates a task in the requesting project on close. Use `gtd forward --help` for forwarding. Non-interactive workers can send tasks outward but read only their current project's tasks.
 
-Registration follows symlinks to their real paths. If a saved root becomes a link elsewhere, restore the original directory. GTD keeps the invalid alias reserved. Inspect cleanup with `gtd prune --dry-run` where permitted.
+Registration follows symlinks to their real paths. If a saved root becomes a link elsewhere, restore the original directory. Missing projects stay registered until explicitly removed.
+
+### Remove a project
+
+`gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and reply subscriptions block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and cancel replies to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
 
 ## Troubleshooting `gtd init`
 

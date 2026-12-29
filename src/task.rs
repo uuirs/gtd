@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::git_ro::{AnchorSince, CodeAnchor};
 use crate::hash::Sha256;
 use crate::json::JsonValue;
+use crate::registry::require_registered;
 use crate::time::now_rfc3339_utc;
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -446,6 +447,14 @@ pub fn store_attachment(
     Ok(AttachmentRef { name, blob, bytes })
 }
 
+// The last reference may have been removed between staging a file and taking the lock.
+fn check_stored_attachments(root: &Path, attachments: &[AttachmentRef]) -> Result<(), String> {
+    if attachments.iter().any(|a| !attachments_dir(root).join(&a.blob).is_file()) {
+        return Err("attachment no longer available; retry the operation".into());
+    }
+    Ok(())
+}
+
 /// Exports all attachments (task + result) for a task into `dest_dir`, returning exported paths.
 pub fn export_task_attachments(
     root: &Path,
@@ -498,47 +507,6 @@ pub fn export_task_attachments(
     Ok(exported)
 }
 
-/// Removes attachment blobs not referenced by any task in `TASKS.md`.
-pub fn prune_orphan_attachments(root: &Path, dry_run: bool) -> Result<usize, String> {
-    let dir = attachments_dir(root);
-    if !dir.is_dir() {
-        return Ok(0);
-    }
-    let items = load_tasks(root)?;
-    let mut referenced: HashSet<String> = HashSet::new();
-    for it in &items {
-        for a in &it.attachments {
-            referenced.insert(a.blob.clone());
-        }
-        for a in &it.result_attachments {
-            referenced.insert(a.blob.clone());
-        }
-    }
-    let mut pruned = 0usize;
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return Ok(0);
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if fname.starts_with('.') {
-            continue;
-        }
-        if !referenced.contains(fname) {
-            if !dry_run {
-                let _ = fs::remove_file(&path);
-            }
-            pruned += 1;
-        }
-    }
-    Ok(pruned)
-}
-
 pub fn progress_dir(root: &Path) -> PathBuf {
     root.join("progress")
 }
@@ -547,43 +515,65 @@ pub fn progress_path(root: &Path, id: &str) -> PathBuf {
     progress_dir(root).join(format!("{}.md", id.to_ascii_lowercase()))
 }
 
-/// Removes progress logs not referenced by any task in `TASKS.md`.
-pub fn prune_orphan_progress(root: &Path, dry_run: bool) -> Result<usize, String> {
-    let dir = progress_dir(root);
-    if !dir.is_dir() {
-        return Ok(0);
-    }
-    let items = load_tasks(root)?;
-    let referenced: HashSet<String> = items
-        .iter()
-        .map(|it| it.id.to_ascii_lowercase())
-        .collect();
-    let mut pruned = 0usize;
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return Ok(0);
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if fname.starts_with('.') {
-            continue;
-        }
-        let Some(stem) = fname.strip_suffix(".md") else {
-            continue;
-        };
-        if !referenced.contains(&stem.to_ascii_lowercase()) {
-            if !dry_run {
-                let _ = fs::remove_file(&path);
+/// Delete only records belonging to the named registration. Never resolve its target path.
+pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Result<usize, String> {
+    let _lock = TaskLock::acquire(root)?;
+    let mut projects = crate::registry::load_registry(root)?;
+    let pos = projects.iter().position(|p| p.name == name)
+        .ok_or_else(|| format!("project '{name}' is not registered"))?;
+    let (removed, mut kept): (Vec<_>, Vec<_>) = load_tasks(root)?.into_iter()
+        .partition(|t| t.project == name);
+    let mut pending = 0;
+    for task in &mut kept {
+        task.reply_to.retain(|alias| {
+            if alias == name {
+                pending += 1;
+                false
+            } else {
+                true
             }
-            pruned += 1;
+        });
+    }
+    if !removed.is_empty() || pending != 0 {
+        if !with_tasks {
+            return Err(format!("project '{name}' has {} task(s) and {pending} reply subscription(s); use --with-tasks to delete them", removed.len()));
+        }
+        let mut files = HashSet::new();
+        let mut blobs = HashSet::new();
+        for item in &removed {
+            if item.id.len() != 6 || !item.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid stored task ID".into());
+            }
+            files.insert(progress_path(root, &item.id));
+            for att in item.attachments.iter().chain(&item.result_attachments) {
+                if att.blob.len() != 16 || !att.blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("invalid stored attachment ID".into());
+                }
+                blobs.insert(&att.blob);
+            }
+        }
+        for item in &kept {
+            for att in item.attachments.iter().chain(&item.result_attachments) {
+                blobs.remove(&att.blob);
+            }
+        }
+        files.extend(blobs.into_iter().map(|blob| attachments_dir(root).join(blob)));
+        if files.iter().any(|p| p.parent().is_some_and(Path::is_symlink)) {
+            return Err("cannot remove task data through a symlink".into());
+        }
+        // Commit the index first so interruption never leaves tasks without a registered owner.
+        save_tasks_unlocked(root, &kept)?;
+        for file in files {
+            match fs::remove_file(file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("task index updated but project still registered: failed to remove task data: {e}")),
+            }
         }
     }
-    Ok(pruned)
+    projects.remove(pos);
+    crate::registry::save_registry(root, &projects)?;
+    Ok(removed.len())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -596,12 +586,12 @@ fn tasks_path(root: &Path) -> PathBuf {
     root.join("TASKS.md")
 }
 
-struct TaskLock {
+pub(crate) struct TaskLock {
     path: PathBuf,
 }
 
 impl TaskLock {
-    fn acquire(root: &Path) -> Result<Self, String> {
+    pub(crate) fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root)
             .map_err(|e| format!("failed to create {}: {e}", root.display()))?;
         let lock_path = root.join(".tasks.lock");
@@ -656,7 +646,10 @@ pub fn load_tasks(root: &Path) -> Result<Vec<TaskItem>, String> {
     }
     let content =
         fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    Ok(parse_tasks_md(&content))
+    let items = parse_tasks_md(&content)?;
+    let owners: HashSet<_> = items.iter().map(|item| &item.project).collect();
+    require_registered(root, owners)?;
+    Ok(items)
 }
 
 fn save_tasks_unlocked(root: &Path, items: &[TaskItem]) -> Result<PathBuf, String> {
@@ -672,7 +665,7 @@ fn save_tasks_unlocked(root: &Path, items: &[TaskItem]) -> Result<PathBuf, Strin
     Ok(path)
 }
 
-fn generate_task_id(items: &[TaskItem], project: &str, title: &str) -> String {
+fn generate_task_id(root: &Path, items: &[TaskItem], project: &str, title: &str) -> String {
     loop {
         let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -684,7 +677,7 @@ fn generate_task_id(items: &[TaskItem], project: &str, title: &str) -> String {
             format!("{}:{}:{}:{}:{}", std::process::id(), nanos, seq, project, title).as_bytes(),
         );
         let candidate: String = hasher.finalize_hex().chars().take(6).collect();
-        if !items.iter().any(|it| ids_match(&it.id, &candidate)) {
+        if !items.iter().any(|it| ids_match(&it.id, &candidate)) && !progress_path(root, &candidate).exists() {
             return candidate;
         }
     }
@@ -794,8 +787,10 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
     }
 
     let _lock = TaskLock::acquire(root)?;
+    check_stored_attachments(root, &params.attachments)?;
+    require_registered(root, std::iter::once(&params.project).chain(&reply_to))?;
     let mut items = load_tasks(root)?;
-    let id = generate_task_id(&items, &params.project, &trimmed);
+    let id = generate_task_id(root, &items, &params.project, &trimmed);
     let now_ts = now_rfc3339_utc();
     let date: String = now_ts.chars().take(10).collect();
     let item = TaskItem {
@@ -971,7 +966,12 @@ pub fn record_progress(
         return Err("invalid progress note: contains NUL or reserved entry marker".to_string());
     }
 
-    let current = get_task(root, id, scope_project)?;
+    // Serialize the append with removal, close and forwarding, even without an index rewrite.
+    let _lock = TaskLock::acquire(root)?;
+    let mut items = load_tasks(root)?;
+    let current = items.iter_mut()
+        .find(|it| ids_match(&it.id, id) && scope_project.is_none_or(|p| p == it.project))
+        .ok_or_else(|| format!("task '{id}' not found"))?;
     if current.status.is_closed() {
         return Err(format!(
             "task '{}' is already {}",
@@ -1003,26 +1003,13 @@ pub fn record_progress(
     // For an already in-progress task (non-release), do NOT touch TASKS.md.
     if !release && current.status == TaskStatus::InProgress {
         return Ok(ProgressOutcome {
-            task: current,
+            task: current.clone(),
             entry,
             started: false,
         });
     }
 
-    // State transition (open -> in_progress, or in_progress -> open on release): update TASKS.md.
-    let _lock = TaskLock::acquire(root)?;
-    let mut items = load_tasks(root)?;
-    let item = items
-        .iter_mut()
-        .find(|it| ids_match(&it.id, &current.id))
-        .ok_or_else(|| format!("task '{}' not found", current.id))?;
-    if item.status.is_closed() {
-        return Err(format!(
-            "task '{}' is already {}",
-            item.id,
-            item.status.as_str()
-        ));
-    }
+    let item = current;
     let started = if release {
         item.status = TaskStatus::Open;
         item.owner = None;
@@ -1078,6 +1065,10 @@ pub fn close_task(
         }
     }
 
+    if !items[pos].reply_to.is_empty() {
+        require_registered(root, &items[pos].reply_to)?;
+    }
+    check_stored_attachments(root, &result_attachments)?;
     let was_closed = items[pos].status.is_closed();
     let now_ts = now_rfc3339_utc();
     items[pos].status = resolution.to_status();
@@ -1109,7 +1100,7 @@ pub fn close_task(
             if target_proj.is_empty() || target_proj == &updated.project {
                 continue;
             }
-            let reply_id = generate_task_id(&items, target_proj, &reply_title);
+            let reply_id = generate_task_id(root, &items, target_proj, &reply_title);
             let reply = TaskItem {
                 id: reply_id,
                 thread: Some(thread_id.clone()),
@@ -1201,6 +1192,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
+    require_registered(root, targets.iter().chain(&merged_reply_to))?;
     let now_ts = now_rfc3339_utc();
     if targets.len() == 1 {
         let target = &targets[0];
@@ -1235,7 +1227,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     let effective_title = cleaned_title.unwrap_or(src.title);
     let mut created = Vec::with_capacity(targets.len());
     for target in targets {
-        let new_id = generate_task_id(&items, &target, &effective_title);
+        let new_id = generate_task_id(root, &items, &target, &effective_title);
         let target_reply_to: Vec<String> = merged_reply_to
             .iter()
             .filter(|r| *r != &target)
@@ -1305,7 +1297,7 @@ fn flush_block(item: &mut TaskItem, block: Option<ActiveBlock>, buf: &mut Vec<St
     buf.clear();
 }
 
-pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
+fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
     let mut items: Vec<TaskItem> = Vec::new();
     let mut active_block: Option<ActiveBlock> = None;
     let mut block_buf: Vec<String> = Vec::new();
@@ -1422,15 +1414,11 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             _ => (String::new(), after_id),
         };
 
-        let (project, after_proj) = if let Some((tok, r)) = parse_backtick_token(after_date) {
-            if let Some(proj) = tok.strip_prefix('@') {
-                (proj.to_string(), r.trim())
-            } else {
-                ("global".to_string(), after_date)
-            }
-        } else {
-            ("global".to_string(), after_date)
-        };
+        let (project, after_proj) = parse_backtick_token(after_date)
+            .and_then(|(token, rest)| token.strip_prefix('@').map(|p| (p, rest.trim())))
+            .filter(|(p, _)| !p.is_empty())
+            .ok_or_else(|| format!("invalid task '{id}': missing project"))?;
+        let project = project.to_string();
 
         let (owner, title) = if let Some(rest_by) = after_proj.strip_prefix("[by:") {
             if let Some(end) = rest_by.find(']') {
@@ -1468,7 +1456,7 @@ pub fn parse_tasks_md(content: &str) -> Vec<TaskItem> {
             flush_block(current, active_block.take(), &mut block_buf);
         }
     }
-    items
+    Ok(items)
 }
 
 fn parse_attachment_line(s: &str) -> Option<AttachmentRef> {
@@ -1507,11 +1495,41 @@ mod tests {
     use super::*;
     use std::env;
 
+    fn register(root: &Path, names: &[&str]) {
+        fs::create_dir_all(root).unwrap();
+        let entries: Vec<_> = names.iter().map(|name| crate::registry::ProjectEntry {
+            name: name.to_string(),
+            path: root.join(name),
+            explicit_dir: true,
+            tags: vec![],
+        }).collect();
+        crate::registry::save_registry(root, &entries).unwrap();
+    }
+
+    #[test]
+    fn project_is_required_on_disk() {
+        for line in ["- [ ] `abc123` no project", "- [ ] `abc123` `2026-01-01` `@` empty"] {
+            assert!(parse_tasks_md(line).unwrap_err().contains("missing project"));
+        }
+    }
+
+    #[test]
+    fn reject_unregistered_task_owner_without_rewriting() {
+        let root = env::temp_dir().join(format!("gtd_unknown_owner_{}", std::process::id()));
+        register(&root, &["present"]);
+        let line = "- [ ] `abc123` `2026-01-01` `@missing` example";
+        fs::write(tasks_path(&root), line).unwrap();
+        assert!(load_tasks(&root).unwrap_err().contains("is not registered"));
+        assert_eq!(fs::read_to_string(tasks_path(&root)).unwrap(), line);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn test_task_lifecycle_and_atomic_claim() {
         let dir = env::temp_dir().join(format!("gtd_task_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
+        register(&dir, &["sam", "notes", "host"]);
         let t1 = add_task(
             &dir,
             AddTaskParams {
@@ -1528,8 +1546,8 @@ mod tests {
         let t2 = add_task(
             &dir,
             AddTaskParams {
-                project: "global".into(),
-                title: "global task".into(),
+                project: "notes".into(),
+                title: "notes task".into(),
                 thread: None,
                 git_head: None,
                 reply_to: Vec::new(),
@@ -1713,15 +1731,6 @@ mod tests {
         let repeat = close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), Some("sam")).unwrap();
         assert!(repeat.reply_tasks.is_empty());
 
-        // Orphan progress log pruning
-        let orphan_path = progress_path(&dir, "deadbe");
-        fs::write(&orphan_path, "orphan").unwrap();
-        assert_eq!(prune_orphan_progress(&dir, true).unwrap(), 1);
-        assert!(orphan_path.exists());
-        assert_eq!(prune_orphan_progress(&dir, false).unwrap(), 1);
-        assert!(!orphan_path.exists());
-        assert!(progress_path(&dir, &t1.id).exists());
-
         // Counts only include open & in_progress
         let counts = counts_by_project(&load_tasks(&dir).unwrap());
         assert_eq!(
@@ -1732,7 +1741,7 @@ mod tests {
             })
         );
         assert_eq!(
-            counts.get("global"),
+            counts.get("notes"),
             Some(&TaskCounts {
                 open: 1,
                 in_progress: 0
@@ -1754,6 +1763,7 @@ mod tests {
         let dir = env::temp_dir().join(format!("gtd_forward_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
+        register(&dir, &["a", "b", "c", "d", "hq", "web", "ios"]);
         let att_src = dir.join("spec.txt");
         fs::create_dir_all(&dir).unwrap();
         fs::write(&att_src, b"openapi-spec-content").unwrap();

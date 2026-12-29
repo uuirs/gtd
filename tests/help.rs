@@ -36,8 +36,12 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     {
         let name = line.split_whitespace().next().unwrap();
         let page = run(&[name, "--help"]);
-        assert!(page.contains(&format!("gtd {name}")));
-        assert!(page.contains("EXAMPLE:"));
+        assert!(page.starts_with(&format!("gtd {name}")));
+        assert_eq!(page, run(&["help", name]));
+        assert!(!page.contains("--json"));
+        if matches!(name, "repos" | "remove" | "show") {
+            assert!(!page.contains("  gtd "));
+        }
     }
     assert!(!root.exists());
 }

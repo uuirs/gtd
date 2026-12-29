@@ -4,7 +4,7 @@ Use `gtd --help` and `gtd <command> --help` for the installed interface. Prefer 
 
 ## Scope
 
-Stay in the current project unless explicitly asked to work elsewhere. Never fall back to global or all-project scope. Git working trees resolve automatically. Register an ordinary directory only on request with `gtd init --dir`. Do not initialize Git on the user's behalf.
+Stay in the current project unless explicitly asked to work elsewhere. Never default to all projects. Use registered aliases for destinations and reply recipients. Git working trees resolve automatically. Register an ordinary directory only on request with `gtd init --dir`. Do not initialize Git on the user's behalf. Only use `remove --with-tasks` when deletion of task history is explicitly requested.
 
 ## When to record work
 

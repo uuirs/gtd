@@ -27,15 +27,21 @@ Git discovery uses read-only `rev-parse`. Submodules resolve through the outermo
 
 `init --dir` explicitly registers an existing directory. The optional `explicit_dir` marker keeps older Git registrations on Git rules. The deepest explicit ancestor wins over an enclosing checkout. A deeper independent checkout wins over the directory. Fail closed when a nested checkout cannot be resolved. A plain directory can gain its own Git history later without changing identity. Never borrow a parent project's code anchors.
 
-Canonical absolute paths unify shortcuts across platforms without inode tracking. Compare path components. A link leading outside a project confers no access to it. If the saved root redirects, mark it invalid, skip code inspection and keep its alias reserved during prune. Path identity cannot detect ordinary replacement at the same path or track renames.
+Canonical absolute paths unify shortcuts across platforms without inode tracking. Compare path components. A link leading outside a project confers no access to it. If the saved root redirects, mark it invalid, skip code inspection and keep its alias reserved until explicit removal. Path identity cannot detect ordinary replacement at the same path or track renames.
 
 ## Access and routing
 
-Default to the current project. Outside a project, require explicit scope. Never expose local repository paths or private routing fields in task summaries.
+**Make the intended workflow the path of least resistance.** A helpful agent that sees a dependency's filesystem path may edit it directly. Show an alias instead so sending a task is the obvious next step. Default to the current project, require explicit scope elsewhere and tailor help to the caller. Omit repository paths, storage locations and private routing fields from summaries. These conventions guide cooperative agents. They do not sandbox a process with filesystem access.
+
+Authorized agents should be able to cover a workflow together. Keep execution with the owning project and give coordinators only the additional visibility needed to route work.
 
 - Workers can list aliases and send work outward, but task reads and updates stay local. Hide thread IDs.
-- Non-interactive coordinators in configured admin projects may list metadata across projects, prune, dispatch and forward. They cannot show, progress or close tasks.
+- Coordinators in registered `admin_repos` projects have the ordinary local task lifecycle, including replies. Across projects they can inspect summaries and threads and forward tasks blind. They cannot open, export, update or close external tasks, or forward an external task into their own readable queue. This also applies to a list of destinations. Coordinators may unregister empty projects. They can remove task data only for their own project. Workers cannot remove projects.
 - Full mode permits cross-project access. Policy settings control non-interactive restrictions and the optional human environment check.
+
+Every task belongs to a registered project. No alias has special fallback behavior. Validate the full set of destinations and reply recipients under the task lock before dispatch, including inherited recipients on forward and automatic replies on close. Reject a missing project field instead of guessing ownership. Serialize registry changes with task writes so removal cannot invalidate a dispatch.
+
+A disconnected volume is not evidence that a project should be deleted. Require one explicit alias for removal. Refuse if any tasks or reply subscriptions remain unless `--with-tasks` is present. That flag also removes the alias from reply lists so a future project cannot inherit old notifications. Delete only the selected tasks' progress and attachment blobs no other task references. Never remove target files or sweep unrelated workspace data. Write the task index before removing files and registration. An interruption can leave unused files or an empty registration, but cannot leave surviving tasks without an owner.
 
 Forwarding preserves the body, attachment references, thread and reply recipients. Multiple targets receive separate tasks. Closing creates a reply task for each subscriber with the outcome and result attachments. Threads track routing.
 
@@ -46,5 +52,5 @@ Revisit these decisions with reasons, migration impact and tests.
 - **Read-only targets.** Never write configuration or caches into inspected projects or run their code. Git probes use `--no-optional-locks` and read-only operations. Progress captures HEAD, branch and dirty state when available. `show` reports changes since each anchor, with unknown drift for unavailable revisions.
 - **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
 - **Atomic index writes.** Use an exclusive lockfile with stale-lock recovery, sync the temporary file, rename it and sync the parent. Keep task IDs at six hexadecimal characters.
-- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. The first report moves `[ ]` to `[@]`. Subsequent reports leave the index untouched. Release appends an event and moves `[@]` to `[ ]`. No lease or expiry. Prune removes orphan logs only when the task ID is absent.
+- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. The first report moves `[ ]` to `[@]`. Subsequent reports leave the index untouched. Release appends an event and moves `[@]` to `[ ]`. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
 - **Terminal outcomes.** Done `[x]`, rejected `[~]` and blocked `[?]` all close a task. The active list excludes them. Use release for a pause.

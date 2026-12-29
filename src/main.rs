@@ -12,7 +12,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -59,9 +59,7 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 }
 
 use crate::config::{write_default_config_if_missing, Config};
-use crate::git_ro::{
-    capture_anchor, detect_git_toplevel, detect_git_worktree, eval_anchor, format_anchor_desc,
-};
+use crate::git_ro::{capture_anchor, detect_git_worktree, eval_anchor, format_anchor_desc};
 use crate::json::JsonValue;
 use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry,
@@ -185,13 +183,11 @@ fn detect_access_mode(cfg: &Config, root: &Path) -> AccessMode {
     }
     if !cfg.policy.admin_repos.is_empty() {
         if let Ok(cwd) = env::current_dir() {
-            if let Some(wt) = detect_git_worktree(&cwd) {
-                if let Ok(entries) = load_registry(root) {
-                    if let Some(entry) = entries.iter().find(|e| e.path == wt.main_repo_root) {
-                        if cfg.policy.admin_repos.iter().any(|r| r == &entry.name) {
-                            return AccessMode::AdminNonTty;
-                        }
-                    }
+            if let Ok(Some(entry)) = project_for_dir(root, &cwd, false) {
+                if cfg.policy.admin_repos.contains(&entry.name)
+                    && find_project(root, &entry.name).is_ok_and(|e| e.path == entry.path)
+                {
+                    return AccessMode::AdminNonTty;
                 }
             }
         }
@@ -309,11 +305,13 @@ fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {
 }
 
 fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
+    let mut explicit_dir = false;
     let mut custom_name: Option<String> = None;
     let mut raw_dir: Option<String> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--dir" => explicit_dir = true,
             "--name" | "-n" => {
                 idx += 1;
                 let val = args
@@ -349,8 +347,11 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         if !dir.metadata().map_err(git_ro::path_error)?.is_dir() {
             return Err("target path is not a directory".to_string());
         }
-        let wt = git_ro::resolve_git_worktree(&dir)?;
-        Some(wt.main_repo_root)
+        if explicit_dir {
+            Some(dir)
+        } else {
+            Some(git_ro::resolve_git_worktree(&dir)?.main_repo_root)
+        }
     };
 
     let ws_existed = ensure_workspace_initialized(&opts.root)?;
@@ -376,7 +377,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     };
 
     let mut entries = load_registry(&opts.root)?;
-    if let Some(existing) = entries.iter().find(|e| e.path == main_repo_root) {
+    if let Some(existing) = entries.iter_mut().find(|e| e.path == main_repo_root) {
         if let Some(ref alias) = custom_name {
             if existing.name != *alias {
                 return Err(format!(
@@ -385,12 +386,17 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                 ));
             }
         }
+        let name = existing.name.clone();
+        if explicit_dir && !existing.explicit_dir {
+            existing.explicit_dir = true;
+            save_registry(&opts.root, &entries)?;
+        }
         if opts.json {
             println!(
                 "{}",
                 JsonValue::obj(vec![
                     ("initialized", JsonValue::Bool(true)),
-                    ("repo", JsonValue::Str(existing.name.clone())),
+                    ("repo", JsonValue::Str(name)),
                     ("registered", JsonValue::Bool(false)),
                     ("already_registered", JsonValue::Bool(true)),
                     ("git_initialized", JsonValue::Bool(false)),
@@ -398,7 +404,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                 .to_pretty_string()
             );
         } else {
-            println!("Repo `{}` is already registered.", existing.name);
+            println!("Repo `{name}` is already registered.");
         }
         return Ok(());
     }
@@ -424,6 +430,7 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     entries.push(ProjectEntry {
         name: name.clone(),
         path: main_repo_root,
+        explicit_dir,
         tags: Vec::new(),
     });
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -461,7 +468,7 @@ fn sanitize_discovered_name(raw_name: &str) -> String {
         .replace("..", "-")
 }
 
-/// Resolves the Git repo/worktree containing `dir`, auto-registering the logical main repo if not yet listed.
+/// Only Git projects are eligible for automatic registration.
 fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry>, String> {
     project_for_dir(root, dir, true)
 }
@@ -471,16 +478,49 @@ fn project_for_dir(
     dir: &Path,
     register: bool,
 ) -> Result<Option<ProjectEntry>, String> {
-    let Some(wt) = detect_git_worktree(dir) else {
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve current directory: {e}"))?;
+    let workspace = root.canonicalize().ok();
+    if workspace.as_ref().is_some_and(|w| dir.starts_with(w)) {
         return Ok(None);
-    };
-    if let Ok(gtd_root_canon) = root.canonicalize() {
-        if wt.main_repo_root == gtd_root_canon || wt.worktree_root == gtd_root_canon {
+    }
+    let mut entries = load_registry(root)?;
+    let nearest = entries
+        .iter()
+        .filter(|e| e.explicit_dir && dir.starts_with(&e.path))
+        .max_by_key(|e| e.path.components().count());
+
+    // Never let a broken nested Git checkout fall through to an enclosing project.
+    let wt = match git_ro::resolve_git_worktree(&dir) {
+        Ok(wt) => wt,
+        Err(err) => {
+            if let Some(entry) = nearest {
+                for path in dir.ancestors().take_while(|p| *p != entry.path) {
+                    if !path
+                        .join(".git")
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    {
+                        return Err(err.into());
+                    }
+                }
+                return Ok(Some(entry.clone()));
+            }
             return Ok(None);
         }
+    };
+    if workspace
+        .as_ref()
+        .is_some_and(|w| wt.main_repo_root == *w || wt.worktree_root == *w)
+    {
+        return Ok(None);
     }
-
-    let mut entries = load_registry(root)?;
+    if let Some(entry) = nearest {
+        if entry.path.starts_with(&wt.worktree_root) {
+            return Ok(Some(entry.clone()));
+        }
+    }
     if let Some(existing) = entries.iter().find(|e| e.path == wt.main_repo_root) {
         return Ok(Some(existing.clone()));
     }
@@ -506,6 +546,7 @@ fn project_for_dir(
     let entry = ProjectEntry {
         name: sanitized,
         path: wt.main_repo_root,
+        explicit_dir: false,
         tags: Vec::new(),
     };
     if !register {
@@ -524,12 +565,34 @@ fn try_resolve_project_from_cwd(root: &Path) -> Result<Option<ProjectEntry>, Str
 
 fn resolve_project_from_cwd(root: &Path) -> Result<ProjectEntry, String> {
     try_resolve_project_from_cwd(root)?.ok_or_else(|| {
-        "not inside a target git repository; specify <project> explicitly".to_string()
+        "outside a Git repository or registered directory; specify <project> explicitly".to_string()
     })
 }
 
-fn is_valid_git_target(path: &Path) -> bool {
-    path.is_dir() && detect_git_toplevel(path).is_some()
+impl ProjectEntry {
+    // A stored canonical root must never follow a replacement symlink.
+    fn redirected(&self) -> bool {
+        match self.path.canonicalize() {
+            Ok(path) => path != self.path,
+            Err(_) => self.path.ancestors().any(|p| p.is_symlink()),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.path
+            .canonicalize()
+            .is_ok_and(|p| p == self.path && p.is_dir())
+            && (self.explicit_dir || self.git_dir(&self.path).is_some())
+    }
+
+    fn git_dir(&self, dir: &Path) -> Option<PathBuf> {
+        if self.redirected() || (self.explicit_dir && !self.path.join(".git").exists()) {
+            return None;
+        }
+        let wt = detect_git_worktree(dir)?;
+        (wt.main_repo_root == self.path || (self.explicit_dir && wt.worktree_root == self.path))
+            .then(|| dir.to_path_buf())
+    }
 }
 
 fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
@@ -542,7 +605,7 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
 
     let mut rows = Vec::with_capacity(entries.len());
     for entry in entries {
-        let valid = is_valid_git_target(&entry.path);
+        let valid = entry.valid();
         let counts = task_counts.get(&entry.name).copied().unwrap_or_default();
         rows.push((entry, valid, counts));
     }
@@ -603,7 +666,8 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut kept = Vec::with_capacity(entries.len());
     let mut pruned = Vec::new();
     for entry in entries {
-        if is_valid_git_target(&entry.path) {
+        // Keep the alias reserved so a redirected target cannot inherit old tasks.
+        if entry.redirected() || entry.valid() {
             kept.push(entry);
         } else {
             pruned.push(entry);
@@ -641,7 +705,7 @@ fn cmd_prune(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             .to_pretty_string()
         );
     } else if pruned.is_empty() && pruned_attachments == 0 && pruned_progress == 0 {
-        println!("All registered repos are valid; nothing to prune.");
+        println!("Nothing to prune.");
     } else {
         let verb = if dry_run { "Would prune" } else { "Pruned" };
         if !pruned.is_empty() {
@@ -665,25 +729,6 @@ fn default_agent_owner() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "agent".to_string())
-}
-
-fn detect_short_head(dir: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if head.is_empty() {
-        None
-    } else {
-        Some(head)
-    }
 }
 
 fn read_stdin_text() -> Result<String, String> {
@@ -794,22 +839,23 @@ fn cmd_add(
         entry.name.clone()
     } else {
         return Err(
-            "not inside a target git repository; pass -p <project> (or -p global)".to_string(),
+            "outside a Git repository or registered directory; pass -p <project> (or -p global)"
+                .to_string(),
         );
     };
 
-    let git_head = if cwd_entry.as_ref().map(|e| e.name.as_str()) == Some(project.as_str()) {
-        detect_short_head(&cwd)
-    } else {
-        None
-    };
+    let git_head = cwd_entry
+        .as_ref()
+        .filter(|e| e.name == project)
+        .and_then(|e| e.git_dir(&cwd))
+        .and_then(|dir| git_ro::git_target_ro(&dir, &["rev-parse", "--short", "HEAD"]))
+        .filter(|head| !head.is_empty());
 
     let mut reply_to = reply_to_explicit;
     if auto_reply {
         let Some(entry) = &cwd_entry else {
             return Err(
-                "--reply requires running inside a Git repo (or pass --reply-to <project>)"
-                    .to_string(),
+                "--reply requires a current project (or pass --reply-to <project>)".to_string(),
             );
         };
         reply_to.push(entry.name.clone());
@@ -909,8 +955,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     if auto_reply {
         let Some(entry) = &cwd_entry else {
             return Err(
-                "--reply requires running inside a Git repo (or pass --reply-to <project>)"
-                    .to_string(),
+                "--reply requires a current project (or pass --reply-to <project>)".to_string(),
             );
         };
         extra_reply_to.push(entry.name.clone());
@@ -920,7 +965,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         AccessMode::Worker => {
             let Some(entry) = &cwd_entry else {
                 return Err(
-                    "not inside a target git repository; workers can only forward current repo tasks"
+                    "outside a Git repository or registered directory; workers can only forward current repo tasks"
                         .to_string(),
                 );
             };
@@ -993,8 +1038,9 @@ fn resolve_task_scope(
         }
         return Ok(None);
     }
-    let entry = try_resolve_project_from_cwd(&opts.root)?
-        .ok_or_else(|| "not inside a target git repository; pass -A/--all-projects".to_string())?;
+    let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
+        "outside a Git repository or registered directory; pass -A/--all-projects".to_string()
+    })?;
     Ok(Some(entry.name))
 }
 
@@ -1222,7 +1268,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         filter_proj = Some(resolve_project_from_cwd(&opts.root)?.name);
     } else if filter_proj.is_none() && !opts.all_projects {
         let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
-            "not inside a target git repository; pass <project> or -A/--all-projects".to_string()
+            "outside a Git repository or registered directory; pass <project> or -A/--all-projects".to_string()
         })?;
         filter_proj = Some(entry.name);
     }
@@ -1328,14 +1374,13 @@ fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
     if let Ok(Some(cwd_entry)) = try_resolve_project_from_cwd(root) {
         if cwd_entry.name == project {
             if let Ok(cwd) = env::current_dir() {
-                return Some(cwd);
+                return cwd_entry.git_dir(&cwd);
             }
         }
     }
     find_project(root, project)
         .ok()
-        .map(|e| e.path)
-        .filter(|p| p.is_dir())
+        .and_then(|e| e.git_dir(&e.path))
 }
 
 fn cmd_progress(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
@@ -1547,10 +1592,16 @@ fn cmd_close(
 
 fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
     let entries = load_registry(root)?;
-    entries
+    let entry = entries
         .into_iter()
         .find(|e| e.name == name)
-        .ok_or_else(|| format!("project '{name}' is not registered"))
+        .ok_or_else(|| format!("project '{name}' is not registered"))?;
+    if entry.redirected() {
+        return Err(format!(
+            "registered root for '{name}' was redirected by a symlink"
+        ));
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -1841,6 +1892,32 @@ mod integration_tests {
             "--json".into(),
         ])
         .unwrap();
+
+        // Explicit directories survive prune, including stale redirect reservations.
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            "--dir".into(),
+            fresh_dir.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        run(vec!["--root".into(), root_str.clone(), "prune".into()]).unwrap();
+        assert!(
+            find_project(&gtd_root, "fresh_non_git_repo")
+                .unwrap()
+                .explicit_dir
+        );
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&fresh_dir).unwrap();
+            std::os::unix::fs::symlink(&repo_dir, &fresh_dir).unwrap();
+            run(vec!["--root".into(), root_str.clone(), "prune".into()]).unwrap();
+            assert!(load_registry(&gtd_root)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "fresh_non_git_repo" && !e.valid()));
+        }
 
         // prune removes invalid entries after target path disappears
         fs::remove_dir_all(&auto_repo_dir).unwrap();

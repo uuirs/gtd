@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub struct ProjectEntry {
     pub name: String,
     pub path: PathBuf,
+    pub explicit_dir: bool,
     pub tags: Vec<String>,
 }
 
@@ -52,12 +53,14 @@ pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
     let mut entries = Vec::new();
     let mut cur_name: Option<String> = None;
     let mut cur_path: Option<String> = None;
+    let mut explicit_dir = false;
     let mut cur_tags: Vec<String> = Vec::new();
     let mut in_table = false;
 
     let flush = |in_table: bool,
                  cur_name: &mut Option<String>,
                  cur_path: &mut Option<String>,
+                 explicit_dir: bool,
                  cur_tags: &mut Vec<String>,
                  entries: &mut Vec<ProjectEntry>|
      -> Result<(), String> {
@@ -74,6 +77,7 @@ pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
         entries.push(ProjectEntry {
             name,
             path: PathBuf::from(path),
+            explicit_dir,
             tags,
         });
         Ok(())
@@ -89,9 +93,11 @@ pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
                 in_table,
                 &mut cur_name,
                 &mut cur_path,
+                explicit_dir,
                 &mut cur_tags,
                 &mut entries,
             )?;
+            explicit_dir = false;
             in_table = true;
             continue;
         }
@@ -109,6 +115,7 @@ pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
         match key {
             "name" => cur_name = Some(parse_toml_string(val, line_idx + 1)?),
             "path" => cur_path = Some(parse_toml_string(val, line_idx + 1)?),
+            "explicit_dir" => explicit_dir = val.parse().map_err(|_| "invalid explicit_dir")?,
             "tags" => cur_tags = parse_toml_string_array(val, line_idx + 1)?,
             _ => {}
         }
@@ -117,6 +124,7 @@ pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
         in_table,
         &mut cur_name,
         &mut cur_path,
+        explicit_dir,
         &mut cur_tags,
         &mut entries,
     )?;
@@ -133,6 +141,9 @@ pub fn serialize_projects_toml(entries: &[ProjectEntry]) -> String {
             "path = {}\n",
             toml_quote(&entry.path.to_string_lossy())
         ));
+        if entry.explicit_dir {
+            out.push_str("explicit_dir = true\n");
+        }
         if !entry.tags.is_empty() {
             let quoted: Vec<String> = entry.tags.iter().map(|t| toml_quote(t)).collect();
             out.push_str(&format!("tags = [{}]\n", quoted.join(", ")));
@@ -256,11 +267,13 @@ mod tests {
     fn test_roundtrip_registry() {
         let entries = vec![
             ProjectEntry {
+                explicit_dir: true,
                 name: "gtd".to_string(),
                 path: PathBuf::from("/path/to/gtd"),
                 tags: vec!["rust".to_string(), "cli".to_string()],
             },
             ProjectEntry {
+                explicit_dir: false,
                 name: "notes".to_string(),
                 path: PathBuf::from("/tmp/my notes"),
                 tags: vec![],

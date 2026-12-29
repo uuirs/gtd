@@ -4,11 +4,11 @@
 
 ## 1. Purpose & Design Principles
 
-`gtd` is a minimal, single-entrypoint Rust CLI (zero external crate dependencies) for humans and AI agents to track local Git repositories and coordinate tasks across independent sessions without sharing chat history.
+`gtd` is a minimal, single-entrypoint Rust CLI (zero external crate dependencies) for humans and AI agents to track local projects and coordinate tasks across independent sessions without sharing chat history.
 
 1. **Local-first & zero daemon**: Plain files in `~/.gtd`, no accounts, no cloud backend, no background daemon, no MCP context injection.
 2. **Agent-agnostic**: Works with any CLI-capable agent (Codex, Claude, Gemini, Cursor, Aider) or human directly from `gtd --help`.
-3. **Read-only on target repos during inspection**: Target repos only need `.git`. Inspection commands never write configs or caches into target repositories, never run builds/tests/linters/scripts/`git fetch`, and force `--no-optional-locks` on every `git` command. `gtd init` requires an existing Git working tree for registration. Invalid targets fail before workspace creation. Targeting the GTD workspace itself only initializes local storage. Neither operation runs `git init`.
+3. **Read-only on target repos during inspection**: Inspection commands never write configs or caches into target repositories, never run builds/tests/linters/scripts/`git fetch`, and force `--no-optional-locks` on every `git` command. By default `gtd init` discovers a Git working tree. Use `--dir` to register an exact directory. Invalid targets fail before workspace creation. Targeting the GTD workspace itself only initializes local storage. Neither operation runs `git init`.
 4. **CLI-only encapsulation & repo isolation**: CLI outputs omit local repository paths, internal storage file paths, and internal routing metadata (`reply_to`, `git_head`). Repo-scoped commands default to the current repo; outside a repo they fail fast instead of silently falling back to all repos or `global`.
 5. **Lock-free append-only progress & atomic task writes**: Task IDs are non-enumerable 6-char hex hashes. `TASKS.md` mutations use an `O_CREAT | O_EXCL` lockfile (`.tasks.lock`, with automatic stale-lock recovery after `10s`) plus atomic temp-file `rename`. Incremental progress appends to `progress/<id>.md` with automatic read-only Git code anchors, without requiring lease tokens or TTL renewal.
 6. **No embedded LLM**: Deterministic CLI only; analysis, prioritization, and planning stay with the agent or human.
@@ -54,17 +54,27 @@ Agents interact strictly via CLI commands and do not read or edit these files di
 └── attachments/                 # Content-addressed multimodal attachment blobs (GC'd by `gtd prune`)
 ```
 
-## 4. Repo Resolution: Subdirectories, Worktrees & Submodules
+## 4. Project resolution
+
+### Explicit directory boundaries
+
+`gtd init --dir [dir]` opts an existing directory into project resolution. Explicit registration avoids turning arbitrary working directories into projects. Store the canonical absolute path and an optional `explicit_dir = true` marker. Existing entries without the marker retain Git discovery rules. Use path components for ancestor matching. The deepest registered directory takes precedence over an enclosing Git project. A deeper independent Git worktree takes precedence over the directory. If Git cannot resolve a nested checkout, fail closed rather than silently using the parent.
+
+Canonical paths let different symlinks share one registration without platform-specific inode identifiers. Resolve the current directory physically. A link pointing outside the project confers no access to it. If the saved root is redirected, report it as invalid, keep its alias reserved on prune, reject named handoffs and skip code inspection through the stale path. Path identity does not detect replacement by another ordinary directory at the same path or track renames.
+
+Only use Git anchors for a project's own checkout. A plain directory can later gain Git metadata without changing its identity. A directory explicitly registered inside another repository must not borrow the parent's history.
+
+### Default Git discovery
 
 For registration, `gtd init` distinguishes Git launch failures (`git_unavailable`), missing repositories (`not_git_repository`) and permission or ownership failures (`git_access_denied`). Git runs with `LC_ALL=C` for consistent diagnostics. Other failures return `git_detection_failed` without suggesting initialization. Successful registrations retain `git_initialized: false` for compatibility.
 
 Using a single read-only `git --no-optional-locks rev-parse --show-toplevel --git-dir --git-common-dir --show-superproject-working-tree` invocation:
 
-- **Subdirectories**: Automatically resolve to their enclosing repository.
-- **Git Submodules** (including nested submodules): Always attribute to the outermost superproject so one working tree maps to one logical `gtd` repo and tasks never fragment across parent/submodule boundaries.
+- **Subdirectories**: Resolve to their enclosing repository unless a closer explicit directory applies.
+- **Git Submodules** (including nested submodules): By default, attribute to the outermost superproject so one working tree maps to one logical `gtd` repo and tasks never fragment across parent/submodule boundaries.
 - **Git Worktrees**:
-  - **Shared task queue**: Linked worktrees resolve via `--git-common-dir` to the logical main repo (never registered as separate projects). Tasks created, listed, updated via `progress`, or completed from any worktree share the same `@repo` queue.
-- **Outside a Git repo**: `tasks`, `add`, `forward`, `show`, `progress`, `close` fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
+  - **Shared task queue**: Linked worktrees resolve via `--git-common-dir` to the logical main repo (unless explicitly registered with `--dir`). Tasks created, listed, updated via `progress`, or completed from any worktree share the same `@repo` queue.
+- **Outside any project**: `tasks`, `add`, `forward`, `show`, `progress`, `close` fail fast rather than falling back to all repos or `global` (pass `<repo>`, `-p <repo>`, or `-A` explicitly).
 
 ## 5. Task & Progress Model
 

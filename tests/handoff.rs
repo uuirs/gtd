@@ -368,3 +368,107 @@ fn days_flag_removed_and_soft_limit_warning() {
 
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn explicit_directories_work_without_git_and_respect_nested_roots() {
+    let base = unique_tmp("directories");
+    let ws = base.join("ws");
+    let outer = base.join("research");
+    let inner = outer.join("drafts");
+    let leaf = inner.join("chapter");
+    fs::create_dir_all(&leaf).unwrap();
+    // Keep the system date utility available while hiding git.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/bin/date", base.join("date")).unwrap();
+    let before = snapshot_tree(&outer);
+    let plain = |dir: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gtd"))
+            .current_dir(dir)
+            .env("PATH", &base)
+            .arg("--root")
+            .arg(&ws)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(!plain(&outer, &["tasks"]).status.success());
+    success(plain(&outer, &["init", "--dir"]));
+    success(plain(&outer, &["add", "outer-only"]));
+    assert!(success(plain(&leaf, &["tasks"])).contains("outer-only"));
+    success(plain(
+        &outer,
+        &["init", "--dir", "--name", "book", "drafts"],
+    ));
+    assert!(!success(plain(&leaf, &["tasks"])).contains("outer-only"));
+    let task = success(plain(&leaf, &["add", "write"]));
+    let id = task
+        .split("\"id\": \"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    success(plain(&leaf, &["progress", id, "working"]));
+    assert!(success(plain(&inner, &["show", id])).contains("working"));
+    success(plain(&leaf, &["close", id]));
+    let saved = success(plain(&leaf, &["handoff", "keep the draft"]));
+    assert!(!saved.contains("\"anchor\""));
+    assert!(
+        success(plain(&outer, &["resume", "-p", "book", "--handoffs-only"]))
+            .contains("keep the draft")
+    );
+    assert!(!success(plain(&base, &["repos"])).contains("\"valid\": false"));
+    assert_eq!(snapshot_tree(&outer), before);
+    git(&inner, &["init", "-q"]);
+    let upgraded = success(cli(&leaf, &ws, &["handoff", "now tracked"]));
+    assert!(upgraded.contains("\"anchor\"") && upgraded.contains("\"book\""));
+    git(&leaf, &["init", "-q"]);
+    assert!(success(cli(&leaf, &ws, &["add", "nested"])).contains("\"chapter\""));
+    assert!(!plain(&leaf, &["tasks"]).status.success());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn canonical_registration_and_redirected_roots() {
+    use std::os::unix::fs::symlink;
+    let base = unique_tmp("dir-links");
+    let ws = base.join("ws");
+    let repo = base.join("repo");
+    let docs = repo.join("docs");
+    let other = base.join("other");
+    let link = base.join("shortcut");
+    fs::create_dir_all(&docs).unwrap();
+    fs::create_dir(&other).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&other, &["init", "-q"]);
+    success(cli(&docs, &ws, &["init"]));
+    symlink(&docs, &link).unwrap();
+    success(cli(&base, &ws, &["init", "--dir", "shortcut"]));
+    assert!(success(cli(&docs, &ws, &["init", "--dir"])).contains("\"already_registered\": true"));
+    let saved = success(cli(&link, &ws, &["handoff", "private draft"]));
+    assert!(saved.contains("\"docs\"") && !saved.contains("\"anchor\""));
+    fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    assert!(success(cli(&link, &ws, &["add", "other task"])).contains("\"other\""));
+    assert!(success(cli(&docs, &ws, &["resume"])).contains("private draft"));
+    fs::rename(&docs, repo.join("moved")).unwrap();
+    symlink(&other, &docs).unwrap();
+    assert!(
+        !cli(&base, &ws, &["resume", "-p", "docs", "--handoffs-only"])
+            .status
+            .success()
+    );
+    assert!(!cli(&other, &ws, &["handoff", "-p", "docs", "wrong"])
+        .status
+        .success());
+    assert!(success(cli(&base, &ws, &["repos"])).contains("\"valid\": false"));
+    assert!(!success(cli(&docs, &ws, &["resume"])).contains("private draft"));
+    fs::rename(&repo, base.join("old")).unwrap();
+    symlink(&other, &repo).unwrap();
+    assert!(!cli(&base, &ws, &["handoff", "-p", "repo", "wrong"])
+        .status
+        .success());
+    fs::remove_dir_all(base).unwrap();
+}

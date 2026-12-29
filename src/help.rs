@@ -6,7 +6,7 @@ const RESUME_OPTIONS: &str = r#"RESUME OPTIONS:
   Together, --limit caps the total within the selected date range.
   With neither option, read the latest five entries. Bare gtd means gtd resume.
   --handoffs-only skips tasks, including for cross-project comparisons.
-  Each entry automatically records a read-only code anchor (HEAD, branch, dirty);
+  Git-backed projects record a read-only code anchor (HEAD, branch, dirty);
   resume reports commits and changed files since that anchor (or unknown if missing)."#;
 
 struct Command {
@@ -49,10 +49,10 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         "Use -p for a registered alias. Compare recent entries first. Same-day duplicates are skipped.\nGit-backed workspaces commit the daily file automatically.",
         "handoff \"Keep ordered steps together so agents can work independently.\"");
     add(
-        "init [--name <alias>] [dir]",
-        "Register an existing Git working tree.",
-        "Defaults to the current directory. Use --name to resolve an alias conflict.",
-        "init --name client .",
+        "init [--dir] [--name <alias>] [dir]",
+        "Register a Git project or an exact directory.",
+        "Defaults to the current directory and discovers the logical Git root.\nUse --dir to register the exact existing directory, even without Git. Symlinks resolve to their targets.\nUse --name to resolve an alias conflict.",
+        "init --dir --name notes ./notes",
     );
     add(
         "repos",
@@ -147,7 +147,7 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
     if mode == AccessMode::AdminNonTty {
         println!("\nCOORDINATOR WORKFLOW:\n  Inspect metadata with `gtd repos --json` and `gtd tasks -A --json`.\n  Forward without opening contents using `gtd forward <id> <repo>... [--reply]`.\n  Trace chains with `gtd tasks -A --all --thread <id>` and dispatch with `gtd add -p <repo> <title> --reply`.");
     } else {
-        println!("\nAGENT WORKFLOW:\n  1. List work with `gtd tasks --json` in the current repo.\n  2. Inspect a task with `gtd show <id>`.\n  3. Log progress with `gtd progress <id> [note|--stdin]`.\n  4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`.\n  Target repos are strictly read-only during inspection (`--no-optional-locks`).");
+        println!("\nAGENT WORKFLOW:\n  1. List work with `gtd tasks --json` in the current project.\n  2. Inspect a task with `gtd show <id>`.\n  3. Log progress with `gtd progress <id> [note|--stdin]`.\n  4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`.\n  Target repos are strictly read-only during inspection (`--no-optional-locks`).");
     }
     println!(
         r#"

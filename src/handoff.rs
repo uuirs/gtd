@@ -308,7 +308,11 @@ fn read(
             let (header_line, time, body) = if let Some(rest) = raw_item.strip_prefix("## ") {
                 let (h, b) = raw_item.split_once('\n').unwrap_or((raw_item, ""));
                 let t = rest.split_once('\n').map(|(l, _)| l).unwrap_or(rest).trim();
-                (Some(h), t.to_string(), b.trim_start_matches('\n').to_string())
+                (
+                    Some(h),
+                    t.to_string(),
+                    b.trim_start_matches('\n').to_string(),
+                )
             } else {
                 (None, String::new(), raw_item.to_string())
             };
@@ -433,23 +437,17 @@ pub fn run(opts: &GlobalOpts, cmd: &str, args: &[String], restricted: bool) -> R
                     "cannot read tasks outside current repo; use resume --handoffs-only".into(),
                 );
             }
-            let dir = if same_as_cwd {
-                Some(cwd.clone())
-            } else if entry.path.is_dir() {
-                Some(entry.path)
-            } else {
-                None
-            };
+            let dir = entry.git_dir(if same_as_cwd { &cwd } else { &entry.path });
             (entry.name, dir)
         }
         None if !writing => {
             let entry = current()?
-                .ok_or("not inside a target git repository; specify -p <repo>")?;
-            (entry.name, Some(cwd.clone()))
+                .ok_or("outside a Git repository or registered directory; specify -p <repo>")?;
+            (entry.name.clone(), entry.git_dir(&cwd))
         }
         None => {
             let entry = resolve_project_from_cwd(&opts.root)?;
-            (entry.name, Some(cwd.clone()))
+            (entry.name.clone(), entry.git_dir(&cwd))
         }
     };
     validate_project_name(&repo)?;

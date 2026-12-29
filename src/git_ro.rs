@@ -55,7 +55,11 @@ fn git_failure(dir: &Path, stderr: &str) -> &'static str {
 }
 
 fn run_git_ro_str(repo: &Path, args: &[&str]) -> Result<String, &'static str> {
-    let output = Command::new("git")
+    let mut cmd = Command::new("git");
+    for key in GIT_ENV_CLEAR {
+        cmd.env_remove(key);
+    }
+    let output = cmd
         .env("LC_ALL", "C")
         .arg("--no-optional-locks")
         .arg("-C")
@@ -143,10 +147,6 @@ fn detect_git_worktree_depth(dir: &Path, depth: usize) -> Result<GitWorktreeInfo
             main_repo_root,
         })
     }
-}
-
-pub fn detect_git_toplevel(dir: &Path) -> Option<PathBuf> {
-    detect_git_worktree(dir).map(|w| w.worktree_root)
 }
 
 pub const GIT_ENV_CLEAR: &[&str] = &[
@@ -297,7 +297,7 @@ impl AnchorSince {
     }
 }
 
-fn git_target_ro(repo_dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git_target_ro(repo_dir: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     for key in GIT_ENV_CLEAR {
         cmd.env_remove(key);
@@ -407,7 +407,10 @@ pub fn format_anchor_desc(anchor: &CodeAnchor, since: &AnchorSince) -> String {
                     changed_files.join(", ")
                 )
             } else {
-                format!("since: {commits} {unit}; changed: {}", changed_files.join(", "))
+                format!(
+                    "since: {commits} {unit}; changed: {}",
+                    changed_files.join(", ")
+                )
             }
         }
     };

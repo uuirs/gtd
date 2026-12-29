@@ -13,7 +13,7 @@ Switch models, switch agents, or open parallel sessions without re-explaining pr
 
 - **Task Coordination (lock-free, no daemon)**: Publish tasks with non-enumerable 6-char IDs, append progress logs (`progress/<id>.md`) with automatic read-only code anchors for crash recovery, optionally `--reply` across repos, and finish with crash-safe `fsync` atomic writes.
 - **Zero-intrusion target repos**: Never writes configs, caches, or metadata into target repositories during inspection. Never runs builds, tests, linters, scripts, or `git fetch`. Forces `--no-optional-locks` on every `git` command.
-- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Outside a Git repo, commands fail fast (no silent global fallback). CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A` and `prune`) unless the repo is whitelisted in `[policy].admin_repos`.
+- **Encapsulated CLI & least-privilege defaults**: Inside any Git repository (including subdirectories, linked worktrees, and submodules), commands automatically scope to the logical repo. Explicitly registered directories also support current-project commands. Outside both, commands fail fast. CLI outputs omit local paths and internal storage details, and non-TTY invocations (Agent GUIs/CLIs) default to single-repo worker mode (blocking `-A` and `prune`) unless the repo is whitelisted in `[policy].admin_repos`.
 
 ## When to Use gtd
 
@@ -75,9 +75,17 @@ gtd progress <id> "Parser done, adding tests"
 gtd close <id> --result "Shipped and verified"
 ```
 
+### Directory projects
+
+Run `gtd init --dir` in an existing directory or use `gtd init --dir --name research ~/Documents/notes`. No Git repository is required. GTD stores registration in its workspace and leaves the directory untouched. Plain directories are never registered automatically.
+
+The nearest project root wins. A nested Git repository gets its own tasks, and `gtd init --dir ./docs` can give a repository's documentation a separate queue. A directory without its own Git repository has no code anchors. If you later initialize Git there, the alias and tasks stay with that directory.
+
+Registration follows symlinks once and saves the real path. Repointing the shortcut changes which project you enter. If the saved root itself becomes a link to another directory, `gtd repos --json` reports `valid: false`. Restore the original path before using the alias for handoffs. Pruning keeps a redirected registration to prevent accidental reuse.
+
 ### Troubleshooting `gtd init`
 
-Registration requires an existing Git working tree. On detection failure, GTD exits before creating the workspace or modifying the target. Use `--json` to read the error code on stderr.
+By default, registration requires an existing Git working tree. On detection failure, GTD exits before creating the workspace or modifying the target. Use `--json` to read the error code on stderr.
 
 | Error code | What to do |
 | --- | --- |
@@ -92,7 +100,7 @@ Initializing the GTD storage directory itself requires no Git installation. GTD 
 
 Run `gtd install-skill codex` once as your user, from any directory. The binary includes [the skill](skills/gtd/SKILL.md) and its invocation policy. Installation writes to `~/.agents/skills/gtd`. Restart Codex if the skill does not appear. Keep `gtd` on PATH.
 
-Use these prompts in Codex. Unqualified project requests use the current Git repository.
+Use these prompts in Codex. Unqualified project requests use the current project.
 
 | Prompt | Behavior |
 | --- | --- |
@@ -159,7 +167,7 @@ Reads return the selected entries in chronological order. JSON reads contain `re
 
 Global flags: `--json` (machine-readable output), `-A` / `--all-projects` (operate across all projects even inside a repo), `--all` (include closed tasks), `--root <dir>` (override workspace directory).
 
-- `gtd init [--name <alias>] [dir]` — register an existing Git working tree. If you want to create a new repository, run `git init` in the target directory first.
+- `gtd init [--dir] [--name <alias>] [dir]` — discover the logical Git root or register an exact directory with `--dir`.
 - [`gtd handoff`](#daily-handoffs) — read with `gtd resume` or append with a quoted message or `--stdin`.
 - `gtd repos` — list registered repos and active task counts
 - `gtd prune [--dry-run]` — remove missing repos, unused attachments, and orphan progress logs

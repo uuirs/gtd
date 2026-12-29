@@ -112,7 +112,7 @@ fn code_anchor_since_commits_file_cap_and_readonly_target() {
     let status_before = git(&repo, &["status", "--porcelain"]);
     let dot_git_before = snapshot_tree(&repo.join(".git"));
 
-    let task = success(cli(&repo, &ws, &["add", "check changes"]));
+    let task = success(cli(&repo, &ws, &["ask", "check changes"]));
     let id = task_id(&task);
     let write_out = success(cli(&repo, &ws, &["progress", id, "baseline"]));
     assert!(write_out.contains(&head0));
@@ -177,7 +177,7 @@ fn missing_anchor_commit_reports_unknown() {
     git(&repo, &["add", "a.txt"]);
     git(&repo, &["commit", "-q", "-m", "c1"]);
 
-    let task = success(cli(&repo, &ws, &["add", "inspect missing revision"]));
+    let task = success(cli(&repo, &ws, &["ask", "inspect missing revision"]));
     let id = task_id(&task);
     success(cli(&repo, &ws, &["progress", id]));
     let head = git(&repo, &["rev-parse", "HEAD"]);
@@ -221,14 +221,14 @@ fn explicit_directories_work_without_git_and_respect_nested_roots() {
     };
     assert!(!plain(&outer, &["tasks"]).status.success());
     success(plain(&outer, &["init", "--dir"]));
-    success(plain(&outer, &["add", "outer-only"]));
+    success(plain(&outer, &["ask", "outer-only"]));
     assert!(success(plain(&leaf, &["tasks"])).contains("outer-only"));
     success(plain(
         &outer,
         &["init", "--dir", "--name", "book", "drafts"],
     ));
     assert!(!success(plain(&leaf, &["tasks"])).contains("outer-only"));
-    let task = success(plain(&leaf, &["add", "write"]));
+    let task = success(plain(&leaf, &["ask", "write"]));
     let id = task_id(&task);
     let start = success(plain(&leaf, &["progress", id, "working"]));
     assert!(start.contains("\"anchor\": null"));
@@ -251,7 +251,7 @@ fn explicit_directories_work_without_git_and_respect_nested_roots() {
     success(cli(&leaf, &ws, &["close", id]));
     assert!(!success(cli(&leaf, &ws, &[])).contains(id));
     git(&leaf, &["init", "-q"]);
-    assert!(success(cli(&leaf, &ws, &["add", "nested"])).contains("\"chapter\""));
+    assert!(success(cli(&leaf, &ws, &["ask", "nested"])).contains("\"chapter\""));
     assert!(!plain(&leaf, &["tasks"]).status.success());
     fs::remove_dir_all(base).unwrap();
 }
@@ -274,13 +274,13 @@ fn canonical_registration_and_redirected_roots() {
     symlink(&docs, &link).unwrap();
     success(cli(&base, &ws, &["init", "--dir", "shortcut"]));
     assert!(success(cli(&docs, &ws, &["init", "--dir"])).contains("\"already_registered\": true"));
-    let task = success(cli(&link, &ws, &["add", "private draft"]));
+    let task = success(cli(&link, &ws, &["ask", "private draft"]));
     let id = task_id(&task);
     let saved = success(cli(&link, &ws, &["progress", id, "notes"]));
     assert!(saved.contains("\"docs\"") && saved.contains("\"anchor\": null"));
     fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
-    assert!(success(cli(&link, &ws, &["add", "other task"])).contains("\"other\""));
+    assert!(success(cli(&link, &ws, &["ask", "other task"])).contains("\"other\""));
     assert!(success(cli(&docs, &ws, &[])).contains("private draft"));
     fs::rename(&docs, repo.join("moved")).unwrap();
     symlink(&other, &docs).unwrap();
@@ -301,15 +301,15 @@ fn active_work_survives_unrelated_sessions() {
     fs::create_dir_all(&project).unwrap();
     let run = |args: &[&str]| success(cli(&project, &ws, args));
     run(&["init", "--dir"]);
-    let plugin = run(&["add", "plugin"]);
+    let plugin = run(&["ask", "plugin"]);
     let plugin = task_id(&plugin);
     run(&["progress", plugin, "checked plugin paths"]);
     run(&["progress", plugin, "--release", "verify loader"]);
     for _ in 0..6 {
-        let done = run(&["add", "compiler"]);
+        let done = run(&["ask", "compiler"]);
         run(&["close", task_id(&done)]);
     }
-    let ui = run(&["add", "layout"]);
+    let ui = run(&["ask", "layout"]);
     let ui = task_id(&ui);
     run(&["progress", ui, "narrow screen"]);
     let active = run(&[]);
@@ -327,7 +327,7 @@ fn active_work_survives_unrelated_sessions() {
         &["handoff", "ignored"][..],
         &["resume"],
         &["fresh", "ignored"],
-        &["add", "--project", "other", "ignored"],
+        &["ask", "--project", "other", "ignored"],
         &["close", ui, "--done"],
         &["tasks", "--open", "--all"],
     ] {
@@ -352,7 +352,7 @@ fn coordinator_works_locally_and_routes_blind() {
     fs::write(ws.join("config.toml"), "[policy]\nadmin_repos = [\"hq\"]\n").unwrap();
     let admin = |args: &[&str]| success(cli(&hq, &ws, args));
     assert!(admin(&["--help"]).contains("Coordinator Mode"));
-    let local = admin(&["add", "manage rollout", "--body", "local plan"]);
+    let local = admin(&["ask", "manage rollout", "--body", "local plan"]);
     let local = task_id(&local);
     assert!(admin(&["show", local]).contains("local plan"));
     admin(&["progress", local, "start"]);
@@ -362,7 +362,7 @@ fn coordinator_works_locally_and_routes_blind() {
     let task = success(cli(
         &a,
         &ws,
-        &["add", "route login", "--body", "private notes"],
+        &["ask", "route login", "--body", "private notes"],
     ));
     let id = task_id(&task);
     let board = admin(&["tasks", "-A"]);
@@ -389,6 +389,7 @@ fn coordinator_works_locally_and_routes_blind() {
     assert!(success(cli(&a, &ws, &["show", id])).contains("private notes"));
     let routed = admin(&["forward", id, "backend", "--reply"]);
     assert!(!routed.contains("private notes"));
+    let id = task_id(&routed);
     assert!(success(cli(&b, &ws, &["show", id])).contains("private notes"));
     success(cli(&b, &ws, &["close", id, "--result", "fixed"]));
     let replies = admin(&["--open"]);
@@ -419,11 +420,11 @@ fn all_destinations_must_be_registered_before_dispatch() {
             "{args:?}: {err}"
         );
     };
-    reject(&["add", "-p", "global", "unregistered"]);
-    reject(&["add", "-p", "typo", "bad", "--attach", "absent-file"]);
-    reject(&["add", "first", "--reply-to", "inbox", "--reply-to", "typo"]);
+    reject(&["ask", "-p", "global", "unregistered"]);
+    reject(&["ask", "-p", "typo", "bad", "--attach", "absent-file"]);
+    reject(&["ask", "first", "--reply-to", "inbox", "--reply-to", "typo"]);
     assert_eq!(run(&[]).trim(), "[]");
-    let created = run(&["add", "route me", "--reply-to", "inbox"]);
+    let created = run(&["ask", "route me", "--reply-to", "inbox"]);
     let id = task_id(&created);
     let before = run(&["show", id]);
     reject(&["forward", id, "typo"]);
@@ -439,7 +440,8 @@ fn all_destinations_must_be_registered_before_dispatch() {
     ]);
     assert_eq!(run(&["show", id]), before);
     assert_eq!(success(cli(&dest, &ws, &[])).trim(), "[]");
-    run(&["forward", id, "dest", "--reply"]);
+    let routed = run(&["forward", id, "dest", "--reply"]);
+    let id = task_id(&routed);
     fs::write(
         ws.join("config.toml"),
         "[policy]\nadmin_repos = [\"source\"]\n",
@@ -459,7 +461,7 @@ fn all_destinations_must_be_registered_before_dispatch() {
     let named = base.join("named");
     fs::create_dir(&named).unwrap();
     success(cli(&named, &ws, &["init", "--dir", "--name", "global"]));
-    run(&["add", "-p", "global", "ordinary alias"]);
+    run(&["ask", "-p", "global", "ordinary alias"]);
     assert!(success(cli(&named, &ws, &[])).contains("ordinary alias"));
     fs::remove_dir_all(base).unwrap();
 }
@@ -477,7 +479,7 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     fs::write(a.join("spec"), "shared").unwrap();
     fs::write(a.join("result"), "private").unwrap();
     let before = snapshot_tree(&a);
-    let task = success(cli(&a, &ws, &["add", "alpha work", "--attach", "spec"]));
+    let task = success(cli(&a, &ws, &["ask", "alpha work", "--attach", "spec"]));
     let id = task_id(&task);
     success(cli(&a, &ws, &["progress", id, "private progress"]));
     success(cli(&a, &ws, &["close", id, "--attach", "result"]));
@@ -485,7 +487,7 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
         &b,
         &ws,
         &[
-            "add",
+            "ask",
             "keep",
             "--attach",
             "../alpha/spec",
@@ -504,6 +506,8 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     )
     .unwrap();
     let run = |args: &[&str]| success(cli(&a, &ws, args));
+    let outbound = run(&["ask", "-p", "beta", "request without subscription"]);
+    let outbound_id = task_id(&outbound);
     let original = snapshot_tree(&ws);
     for args in [
         vec!["remove"],
@@ -525,9 +529,135 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     assert_eq!(fs::read_to_string(b.join("out/spec")).unwrap(), "shared");
     assert!(!success(cli(&b, &ws, &["repos"])).contains("alpha"));
     success(cli(&a, &ws, &["init", "--dir"]));
+    assert!(!cli(&b, &ws, &["ask", "--back", outbound_id, "old route?"]).status.success());
+    assert!(success(cli(&b, &ws, &["--open"])).contains(outbound_id));
     success(cli(&b, &ws, &["close", other]));
     assert_eq!(run(&["--all"]).trim(), "[]");
     assert!(run(&["remove", "alpha"]).contains("\"removed_tasks\": 0"));
     assert_eq!(snapshot_tree(&a), before);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn close_is_final_even_under_contention() {
+    let base = unique_tmp("final");
+    let ws = base.join("workspace");
+    let dir = base.join("project");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| success(cli(&dir, &ws, args));
+    run(&["init", "--dir"]);
+    fs::write(dir.join("proof.txt"), "original").unwrap();
+    let check_error = |out: Output| {
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr).unwrap().contains("already_closed"));
+    };
+    for flag in [None, Some("--reject"), Some("--blocked")] {
+        let added = run(&["ask", "final"]);
+        let id = task_id(&added);
+        let mut args = vec!["close", id, "--result", "first", "--attach", "proof.txt"];
+        args.extend(flag);
+        run(&args);
+        let before = run(&["show", id]);
+        check_error(cli(&dir, &ws, &args));
+        check_error(cli(&dir, &ws, &["close", id, "--reject", "--result", "second"]));
+        assert_eq!(run(&["show", id]), before);
+    }
+    let added = run(&["ask", "race"]);
+    let id = task_id(&added);
+    let close = |result: &str| cli(&dir, &ws, &["close", id, "--result", result]);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| close("first"));
+        let second = close("second");
+        let first = first.join().unwrap();
+        assert_ne!(first.status.success(), second.status.success());
+        check_error(if first.status.success() { second } else { first });
+    });
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn list_uses_log_time_without_rewriting_index() {
+    use std::time::{Duration, SystemTime};
+    let base = unique_tmp("report");
+    let ws = base.join("workspace");
+    let dir = base.join("project");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| success(cli(&dir, &ws, args));
+    let list = || success(cli_plain(&dir, &ws, &["tasks"]));
+    run(&["init", "--dir"]);
+    let added = run(&["ask", "report"]);
+    let id = task_id(&added);
+    run(&["progress", id, "start"]);
+    let index = ws.join("TASKS.md");
+    let before = fs::read(&index).unwrap();
+    let log = ws.join("progress").join(format!("{id}.md"));
+    fs::File::options().write(true).open(&log).unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(7500)).unwrap();
+    assert!(list().contains("last report 2h"));
+    run(&["progress", id, "next"]);
+    let fresh = list();
+    assert!(fresh.contains("last report ") && !fresh.contains("last report 2h"));
+    assert_eq!(fs::read(index).unwrap(), before);
+    fs::remove_file(log).unwrap();
+    assert!(list().contains(", updated "));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn clarification_returns_only_to_the_direct_sender() {
+    let base = unique_tmp("clarification");
+    let ws = base.join("workspace");
+    let a = base.join("requester");
+    let hq = base.join("coordinator");
+    let b = base.join("worker");
+    for dir in [&a, &hq, &b] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    fs::write(ws.join("config.toml"), "[policy]\nadmin_repos = [\"coordinator\"]\n").unwrap();
+    let admin = |args: &[&str]| success(cli(&hq, &ws, args));
+    let worker = |args: &[&str]| success(cli(&b, &ws, args));
+    fs::write(a.join("spec"), "shared inputs").unwrap();
+    let request = success(cli(&a, &ws, &[
+        "ask", "-p", "coordinator", "Support operator", "--reply", "--attach", "spec",
+    ]));
+    let id = task_id(&request);
+    assert!(admin(&["show", id]).contains("\"from\": \"requester\""));
+    admin(&["progress", id, "private routing note"]);
+    let original = admin(&["show", id]);
+    let copy = admin(&["forward", id, "worker"]);
+    let child = task_id(&copy);
+    assert_ne!(child, id);
+    let details = worker(&["show", child, "--export", "out"]);
+    assert_eq!(fs::read(b.join("out/spec")).unwrap(), b"shared inputs");
+    for hidden in ["\"from\"", "coordinator", "requester", "private routing note", "\"thread\""] {
+        assert!(!details.contains(hidden), "{details}");
+    }
+    assert!(!cli(&hq, &ws, &["ask", "--back", child, "other project"]).status.success());
+    assert!(!cli(&b, &ws, &["ask", "--back", child, "  "]).status.success());
+    let question = ["ask", "--back", child, "Dynamic shapes?"];
+    assert_eq!(success(cli_plain(&b, &ws, &question)),
+        "Question submitted.\nTask returned to the requester for reconsideration.\nNo further action required.\n");
+    assert!(worker(&["show", child]).contains("\"status\": \"blocked\""));
+    assert!(!cli(&b, &ws, &question).status.success());
+    assert_eq!(admin(&["show", id]), original);
+    let pending = admin(&["--open"]);
+    assert_eq!(pending.matches("[Clarification requested]").count(), 1);
+    let feedback = admin(&["show", task_id(&pending)]);
+    assert!(feedback.contains("Dynamic shapes?") && feedback.contains("\"from\": \"worker\""));
+    assert!(feedback.contains(&format!("\"thread\": \"{id}\"")));
+    assert_eq!(success(cli(&a, &ws, &[])).trim(), "[]");
+
+    admin(&["progress", id, "--release", "private handoff"]);
+    let extra = admin(&["forward", id, "worker", "--no-inherit-reply", "--reply"]);
+    let next = task_id(&extra);
+    assert_ne!(next, child);
+    assert!(worker(&["show", next]).contains("\"progress\": []"));
+    worker(&["close", next, "--result", "complete"]);
+    assert!(admin(&["--open"]).contains("[reply]"));
+    assert_eq!(success(cli(&a, &ws, &[])).trim(), "[]");
+    let local = worker(&["ask", "local task"]);
+    assert!(!cli(&b, &ws, &["ask", "--back", task_id(&local), "why?"]).status.success());
+    assert!(worker(&["--open"]).contains("local task"));
     fs::remove_dir_all(base).unwrap();
 }

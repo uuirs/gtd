@@ -32,22 +32,22 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         add(
             "remove <project> [--with-tasks]",
             "Unregister a project. Keep its directory.",
-            "By default the project must have no tasks or reply subscriptions.\n--with-tasks deletes its tasks, logs, unshared attachments and reply subscriptions.",
+            "By default the project must have no tasks or return or reply routes.\n--with-tasks deletes its tasks, logs, unshared attachments and return or reply routes.",
         );
     }
     add(
         if worker {
-            "add [-p <project>] <title...> [options]"
+            "ask [-p <project>] <title...> [options]"
         } else {
-            "add [-p <project>] <title...> [options] [--thread <id>]"
+            "ask [-p <project>] <title...> [options] [--thread <id>]"
         },
-        "Create an open task.",
-        "Title limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here on close\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd add -p api \"Fix login timeout\" --reply",
+        "Request work or ask for clarification.",
+        "gtd ask --back <id> <question...>\nAsk the direct requester for clarification or a decision. This closes the current task as blocked and sends the question only to that requester.\n\nTitle limit: 256 characters. Targets and reply recipients must be registered.\n  -p <project>              Destination (default: current project)\n  --body <text> | --stdin   Task details\n  --attach <file>           Attach a file (repeatable)\n  --reply                   Request a reply here on close\n  --reply-to <project>      Request a reply elsewhere (repeatable)\n\n  gtd ask -p api \"Fix login timeout\" --reply",
     );
     add(
-        "forward <id> <project>... [--reply] [--reply-to <project>]... [--title <text>]",
+        "forward <id> <project>... [--no-inherit-reply] [--reply] [--reply-to <project>]... [--title <text>]",
         "Forward a task to registered projects.",
-        "Keeps details, attachments and recipients. --title changes the forwarded title.\nRequest replies here with --reply or in a registered project with --reply-to.\n\n  gtd forward a3f9c2 client --reply",
+        "Creates fresh tasks and keeps the original. Copies details and attachments.\nUse --no-inherit-reply to clear inherited recipients before adding new ones. --title changes the forwarded title.\nRequest replies here with --reply or in a registered project with --reply-to.\n\n  gtd forward a3f9c2 client --reply",
     );
     add(
         if worker {
@@ -71,7 +71,7 @@ fn commands(mode: AccessMode) -> Vec<Command> {
     add(
             "close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...",
             "Close a task and send requested replies.",
-            "Defaults to done. Rejected and blocked are also final. Repeat --attach for more files.\n\n  gtd close a3f9c2 --result \"Verified the timeout fix.\"",
+            "Defaults to done. Rejected and blocked are also final. Closing twice fails. Repeat --attach for more files.\n\n  gtd close a3f9c2 --result \"Verified the timeout fix.\"",
         );
     list
 }
@@ -141,7 +141,7 @@ mod tests {
                 assert!(has(name));
             }
             for cmd in list {
-                if cmd.usage.starts_with("add ") || cmd.usage.starts_with("tasks ") {
+                if cmd.usage.starts_with("ask ") || cmd.usage.starts_with("tasks ") {
                     assert_eq!(cmd.usage.contains("--thread"), mode != AccessMode::Worker);
                 }
             }

@@ -2,6 +2,18 @@
 
 **Share work, not context.** The CLI resolves projects and records task state. Humans and agents decide what to do, how to split it and when to do it. Keep the implementation local, deterministic and Rust std-only.
 
+## Design for attention and autonomy
+
+**Attention is a resource.** Guide agents through what they see. A requester’s identity can invite guesses about intent, searches for another project’s code or unnecessary follow-up. Even a denied lookup costs attention. Show each role the information it needs to make its next decision. Keep access checks independent of these choices.
+
+**A task should be executable without knowing who requested it.** Include the deliverable, inputs, constraints and a way to verify the result. Keep local notes, code anchors and exploratory work in the executing project. If a prerequisite is missing, reporting the blocker is a valid outcome. The requester can revise the task and dispatch it again.
+
+**Each project owns its deliverable.** A project that supplies an interface specification has completed its assignment even if the implementation that depends on it remains blocked. Related tasks can have different outcomes. A shared thread alone says nothing about overall completion.
+
+**Give coordinators a broader view of collaboration.** A coordinator may need to know who sent a request to decide where a question belongs. An executor can deliver a result without seeing the subscriber list. Keep coordination grounded in explicitly delivered requests, questions, results and permitted summaries. External code, private progress and local paths stay outside that view.
+
+A coordinator can ask each newly discovered project for a short description of its responsibilities, exclusions and required inputs. It can maintain that knowledge in its own project and use it to route future work. The CLI handles delivery while the coordinator interprets the request.
+
 ## Why work survives sessions
 
 A chronological session handoff is a poor index of unfinished work. Three conversations may cover a compiler bug, a layout issue and a plugin. The compiler fix is done. The layout needs another check. The plugin may still be open even if days of unrelated notes have buried it. A daily log forces the next reader to infer which entries still apply. Tracking that separately would duplicate the task lifecycle.
@@ -35,22 +47,32 @@ Canonical absolute paths unify shortcuts across platforms without inode tracking
 
 Authorized agents should be able to cover a workflow together. Keep execution with the owning project and give coordinators only the additional visibility needed to route work.
 
-- Workers can list aliases and send work outward, but task reads and updates stay local. Hide thread IDs.
-- Coordinators in registered `admin_repos` projects have the ordinary local task lifecycle, including replies. Across projects they can inspect summaries and threads and forward tasks blind. They cannot open, export, update or close external tasks, or forward an external task into their own readable queue. This also applies to a list of destinations. Coordinators may unregister empty projects. They can remove task data only for their own project. Workers cannot remove projects.
+- Workers can list aliases and send work outward, but task reads and updates stay local. Hide thread IDs and direct sender aliases from workers, including in generated reply titles and fallback bodies.
+- Coordinators in registered `admin_repos` projects have the ordinary local task lifecycle, including replies. Across projects they can inspect summaries, direct senders and threads and forward tasks blind. They cannot open, export, update or close external tasks, or forward an external task into their own readable queue. This also applies to a list of destinations. Coordinators may unregister empty projects. They can remove task data only for their own project. Workers cannot remove projects.
 - Full mode permits cross-project access. Policy settings control non-interactive restrictions and the optional human environment check.
 
 Every task belongs to a registered project. No alias has special fallback behavior. Validate the full set of destinations and reply recipients under the task lock before dispatch, including inherited recipients on forward and automatic replies on close. Reject a missing project field instead of guessing ownership. Serialize registry changes with task writes so removal cannot invalidate a dispatch.
 
-A disconnected volume is not evidence that a project should be deleted. Require one explicit alias for removal. Refuse if any tasks or reply subscriptions remain unless `--with-tasks` is present. That flag also removes the alias from reply lists so a future project cannot inherit old notifications. Delete only the selected tasks' progress and attachment blobs no other task references. Never remove target files or sweep unrelated workspace data. Write the task index before removing files and registration. An interruption can leave unused files or an empty registration, but cannot leave surviving tasks without an owner.
+A disconnected volume is not evidence that a project should be deleted. Require one explicit alias for removal. Refuse if any tasks or return or reply routes remain unless `--with-tasks` is present. That flag also removes the alias from sender fields and reply lists so a future project cannot inherit old notifications. Delete only the selected tasks' progress and attachment blobs no other task references. Never remove target files or sweep unrelated workspace data. Write the task index before removing files and registration. An interruption can leave unused files or an empty registration, but cannot leave surviving tasks without an owner.
 
-Forwarding preserves the body, attachment references, thread and reply recipients. Multiple targets receive separate tasks. Closing creates a reply task for each subscriber with the outcome and result attachments. Threads track routing.
+### Requests, questions and results
+
+`ask` replaces `add`. For cross-project requests, record the current registered project as `from`. A forward records the forwarding project, including during blind dispatch. This identifies the direct sender without granting access to its workspace. A local request or a request from outside a registered project has no external return address. Existing records without a sender remain readable. Never infer a sender from subscribers. Older writers can discard this field, so upgrade writers together.
+
+`forward` copies an active request to each destination. Callers must use the returned IDs. Keep the source and its history intact, even for a single destination. Copy the title, body, input attachment references and thread. Start each copy open with fresh timestamps and no owner, Git revision, progress, anchors or results. This permits later dispatch after work starts or resumes. The owning project can reject a misdirected request. Coordinators cannot close external originals.
+
+For ordinary closure, create one result task per subscriber with the result attachments. A forward inherits subscribers unless `--no-inherit-reply` clears them. Then append explicit recipients, deduplicate and exclude the destination. Leave the original subscriptions unchanged.
+
+**The same event can mean different things to each side.** With `ask --back`, the executor has successfully submitted a question and can stop. The requester has a decision to make. Disclose the terminal effect in help. Atomically close the current task as blocked and create one open clarification in the same thread for its direct sender. Skip ordinary result notifications. Without a valid external sender, leave the task unchanged. No waiting state or automatic resumption is needed.
+
+If A asks a coordinator to dispatch work to B, a question from B goes to the coordinator. The original coordination task and sibling assignments keep their state. The coordinator can answer with a revised request or ask A separately. Asking back on the clarification itself would address B.
 
 ## Current implementation contracts
 
 Revisit these decisions with reasons, migration impact and tests.
 
 - **Read-only targets.** Never write configuration or caches into inspected projects or run their code. Git probes use `--no-optional-locks` and read-only operations. Progress captures HEAD, branch and dirty state when available. `show` reports changes since each anchor, with unknown drift for unavailable revisions.
-- **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
+- **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `from`, `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
 - **Atomic index writes.** Use an exclusive lockfile with stale-lock recovery, sync the temporary file, rename it and sync the parent. Keep task IDs at six hexadecimal characters.
-- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. The first report moves `[ ]` to `[@]`. Subsequent reports leave the index untouched. Release appends an event and moves `[@]` to `[ ]`. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
-- **Terminal outcomes.** Done `[x]`, rejected `[~]` and blocked `[?]` all close a task. The active list excludes them. Use release for a pause.
+- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. The first report moves `[ ]` to `[@]`. Subsequent reports leave the index untouched. Release appends an event and moves `[@]` to `[ ]`. For in-progress rows, the text list estimates the last report from log modification time and falls back to the indexed update time. Neither indicates worker liveness. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
+- **Terminal outcomes.** Done `[x]`, rejected `[~]` and blocked `[?]` all close a task. Under the task lock, reject every subsequent close with `already_closed` before changing results or sending replies. The active list excludes them. Use release for a pause.

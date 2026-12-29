@@ -71,6 +71,7 @@ impl TaskStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseResolution {
+    AskBack,
     Done,
     Rejected,
     Blocked,
@@ -81,7 +82,7 @@ impl CloseResolution {
         match self {
             CloseResolution::Done => TaskStatus::Done,
             CloseResolution::Rejected => TaskStatus::Rejected,
-            CloseResolution::Blocked => TaskStatus::Blocked,
+            CloseResolution::AskBack | CloseResolution::Blocked => TaskStatus::Blocked,
         }
     }
 
@@ -90,6 +91,7 @@ impl CloseResolution {
             CloseResolution::Done => "reply",
             CloseResolution::Rejected => "rejected",
             CloseResolution::Blocked => "blocked",
+            CloseResolution::AskBack => "Clarification requested",
         }
     }
 }
@@ -175,6 +177,7 @@ pub struct TaskItem {
     pub owner: Option<String>,
     pub title: String,
     pub git_head: Option<String>,
+    pub from: Option<String>,
     pub reply_to: Vec<String>,
     pub body: Option<String>,
     pub result: Option<String>,
@@ -188,6 +191,7 @@ pub struct AddTaskParams {
     pub title: String,
     pub thread: Option<String>,
     pub git_head: Option<String>,
+    pub from: Option<String>,
     pub reply_to: Vec<String>,
     pub body: Option<String>,
     pub attachments: Vec<AttachmentRef>,
@@ -197,6 +201,8 @@ pub struct AddTaskParams {
 pub struct ForwardTaskParams {
     pub id: String,
     pub targets: Vec<String>,
+    pub from: Option<String>,
+    pub inherit_reply: bool,
     pub extra_reply_to: Vec<String>,
     pub new_title: Option<String>,
     pub scope_project: Option<String>,
@@ -228,6 +234,7 @@ impl TaskItem {
     pub fn to_summary_json(&self, include_thread: bool) -> JsonValue {
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
         if include_thread {
+            fields.push(("from", JsonValue::opt_str(self.from.as_deref())));
             fields.push((
                 "thread",
                 JsonValue::Str(self.effective_thread().to_string()),
@@ -258,6 +265,7 @@ impl TaskItem {
     pub fn to_json(&self, include_thread: bool) -> JsonValue {
         let mut fields = vec![("id", JsonValue::Str(self.id.clone()))];
         if include_thread {
+            fields.push(("from", JsonValue::opt_str(self.from.as_deref())));
             fields.push((
                 "thread",
                 JsonValue::Str(self.effective_thread().to_string()),
@@ -319,6 +327,9 @@ impl TaskItem {
         }
         if let Some(head) = self.git_head.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  git: `{head}`\n"));
+        }
+        if let Some(from) = &self.from {
+            out.push_str(&format!("  from: `{from}`\n"));
         }
         if !self.reply_to.is_empty() {
             let joined = self
@@ -525,6 +536,10 @@ pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Resul
         .partition(|t| t.project == name);
     let mut pending = 0;
     for task in &mut kept {
+        if task.from.as_deref() == Some(name) {
+            task.from = None;
+            pending += 1;
+        }
         task.reply_to.retain(|alias| {
             if alias == name {
                 pending += 1;
@@ -536,7 +551,7 @@ pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Resul
     }
     if !removed.is_empty() || pending != 0 {
         if !with_tasks {
-            return Err(format!("project '{name}' has {} task(s) and {pending} reply subscription(s); use --with-tasks to delete them", removed.len()));
+            return Err(format!("project '{name}' has {} task(s) and {pending} return or reply route(s); use --with-tasks to delete them", removed.len()));
         }
         let mut files = HashSet::new();
         let mut blobs = HashSet::new();
@@ -788,7 +803,7 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
 
     let _lock = TaskLock::acquire(root)?;
     check_stored_attachments(root, &params.attachments)?;
-    require_registered(root, std::iter::once(&params.project).chain(&reply_to))?;
+    require_registered(root, std::iter::once(&params.project).chain(&params.from).chain(&reply_to))?;
     let mut items = load_tasks(root)?;
     let id = generate_task_id(root, &items, &params.project, &trimmed);
     let now_ts = now_rfc3339_utc();
@@ -800,6 +815,7 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
         date,
         created_at: Some(now_ts.clone()),
         updated_at: Some(now_ts),
+        from: params.from,
         project: params.project,
         owner: None,
         title: trimmed,
@@ -1032,9 +1048,8 @@ pub fn record_progress(
     })
 }
 
-/// Close a task with a resolution (`done`, `rejected`, or `blocked`), optionally recording a
-/// result summary and attachments, and if `reply_to` is set, atomically appending an open reply
-/// task for each subscriber (inheriting `thread_id`).
+/// Close and dispatch in one index write. AskBack sends a question to the direct
+/// sender. Other resolutions send results to subscribers.
 pub fn close_task(
     root: &Path,
     id: &str,
@@ -1065,11 +1080,25 @@ pub fn close_task(
         }
     }
 
-    if !items[pos].reply_to.is_empty() {
-        require_registered(root, &items[pos].reply_to)?;
+    if items[pos].status.is_closed() {
+        return Err(format!("task '{id}' is already {}", items[pos].status.as_str()));
+    }
+    // A clarification goes only to the direct sender, even with multiple result subscribers.
+    let recipients = if resolution == CloseResolution::AskBack {
+        if cleaned_result.is_none() {
+            return Err("a question is required".into());
+        }
+        let sender = items[pos].from.as_ref()
+            .filter(|alias| **alias != items[pos].project)
+            .ok_or("this task has no external requester")?;
+        vec![sender.clone()]
+    } else {
+        items[pos].reply_to.clone()
+    };
+    if !recipients.is_empty() {
+        require_registered(root, &recipients)?;
     }
     check_stored_attachments(root, &result_attachments)?;
-    let was_closed = items[pos].status.is_closed();
     let now_ts = now_rfc3339_utc();
     items[pos].status = resolution.to_status();
     items[pos].owner = None;
@@ -1083,20 +1112,16 @@ pub fn close_task(
     let updated = items[pos].clone();
 
     let mut reply_tasks = Vec::new();
-    if !was_closed {
+    if !recipients.is_empty() {
         let date: String = now_ts.chars().take(10).collect();
         let prefix = resolution.reply_prefix();
-        let reply_title = format!("[{prefix} @{}#{}] {}", updated.project, updated.id, updated.title);
+        let reply_title: String = format!("[{prefix}] {}", updated.title)
+            .chars().take(MAX_TITLE_CHARS).collect();
         let reply_body = updated.result.clone().or_else(|| {
-            Some(format!(
-                "Task #{} (@{}) closed as {}.",
-                updated.id,
-                updated.project,
-                updated.status.as_str()
-            ))
+            Some(format!("Task closed as {}.", updated.status.as_str()))
         });
         let thread_id = updated.effective_thread().to_string();
-        for target_proj in &updated.reply_to {
+        for target_proj in &recipients {
             if target_proj.is_empty() || target_proj == &updated.project {
                 continue;
             }
@@ -1112,6 +1137,7 @@ pub fn close_task(
                 owner: None,
                 title: reply_title.clone(),
                 git_head: None,
+                from: Some(updated.project.clone()),
                 reply_to: Vec::new(),
                 body: reply_body.clone(),
                 result: None,
@@ -1130,8 +1156,7 @@ pub fn close_task(
     })
 }
 
-/// Forward (re-route / fan-out) a task envelope (`body` + `attachments`) without exposing contents.
-/// Preserves existing `reply_to` targets and optionally appends `extra_reply_to`.
+/// Copy the request to fresh tasks, leaving the source and its progress intact.
 pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTaskOutcome, String> {
     let mut targets = Vec::new();
     for raw in params.targets {
@@ -1184,7 +1209,16 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     let source_id = items[pos].id.clone();
     let source_project = items[pos].project.clone();
 
-    let mut merged_reply_to = items[pos].reply_to.clone();
+    if targets.len() == 1 && targets[0] == source_project && cleaned_title.is_none()
+        && params.inherit_reply && params.extra_reply_to.is_empty()
+    {
+        return Err(format!("task '{source_id}' is already in project '{source_project}'"));
+    }
+    let mut merged_reply_to = if params.inherit_reply {
+        items[pos].reply_to.clone()
+    } else {
+        Vec::new()
+    };
     for raw in &params.extra_reply_to {
         let t = raw.trim();
         if !t.is_empty() && !merged_reply_to.iter().any(|r| r == t) {
@@ -1192,37 +1226,9 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
-    require_registered(root, targets.iter().chain(&merged_reply_to))?;
+    require_registered(root, targets.iter().chain(&merged_reply_to).chain(&params.from))?;
     let now_ts = now_rfc3339_utc();
-    if targets.len() == 1 {
-        let target = &targets[0];
-        if target == &source_project && params.extra_reply_to.is_empty() && cleaned_title.is_none() {
-            return Err(format!(
-                "task '{source_id}' is already in project '{target}'"
-            ));
-        }
-        let item = &mut items[pos];
-        item.project = target.clone();
-        item.status = TaskStatus::Open;
-        item.owner = None;
-        item.updated_at = Some(now_ts);
-        if let Some(t) = cleaned_title {
-            item.title = t;
-        }
-        item.reply_to = merged_reply_to
-            .into_iter()
-            .filter(|r| r != target)
-            .collect();
-        let updated = item.clone();
-        save_tasks_unlocked(root, &items)?;
-        return Ok(ForwardTaskOutcome {
-            source_id,
-            source_project,
-            tasks: vec![updated],
-        });
-    }
-
-    let src = items.remove(pos);
+    let src = items[pos].clone();
     let inherited_thread = src.effective_thread().to_string();
     let effective_title = cleaned_title.unwrap_or(src.title);
     let mut created = Vec::with_capacity(targets.len());
@@ -1237,13 +1243,14 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
             id: new_id,
             thread: Some(inherited_thread.clone()),
             status: TaskStatus::Open,
-            date: src.date.clone(),
-            created_at: src.created_at.clone().or_else(|| Some(now_ts.clone())),
+            date: now_ts[..10].to_string(),
+            created_at: Some(now_ts.clone()),
             updated_at: Some(now_ts.clone()),
+            from: params.from.clone().filter(|sender| sender != &target),
             project: target,
             owner: None,
             title: effective_title.clone(),
-            git_head: src.git_head.clone(),
+            git_head: None,
             reply_to: target_reply_to,
             body: src.body.clone(),
             result: None,
@@ -1349,6 +1356,9 @@ fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
                         current.git_head = Some(parsed);
                     }
                     continue;
+                } else if let Some(val) = indented.strip_prefix("from:") {
+                    current.from = parse_backtick_token(val.trim()).map(|(alias, _)| alias.to_string());
+                    continue;
                 } else if let Some(val) = indented.strip_prefix("reply_to:") {
                     for part in val.split(',') {
                         let v = part.trim();
@@ -1443,6 +1453,7 @@ fn parse_tasks_md(content: &str) -> Result<Vec<TaskItem>, String> {
             owner,
             title,
             git_head: None,
+            from: None,
             reply_to: Vec::new(),
             body: None,
             result: None,
@@ -1533,6 +1544,7 @@ mod tests {
         let t1 = add_task(
             &dir,
             AddTaskParams {
+                from: None,
                 project: "sam".into(),
                 title: "first task".into(),
                 thread: None,
@@ -1546,6 +1558,7 @@ mod tests {
         let t2 = add_task(
             &dir,
             AddTaskParams {
+                from: None,
                 project: "notes".into(),
                 title: "notes task".into(),
                 thread: None,
@@ -1559,6 +1572,7 @@ mod tests {
         let t3 = add_task(
             &dir,
             AddTaskParams {
+                from: None,
                 project: "sam".into(),
                 title: "second task".into(),
                 thread: None,
@@ -1580,6 +1594,7 @@ mod tests {
         assert!(add_task(
             &dir,
             AddTaskParams {
+                from: None,
                 project: "sam".into(),
                 title: "self reply".into(),
                 thread: None,
@@ -1595,6 +1610,7 @@ mod tests {
         assert!(add_task(
             &dir,
             AddTaskParams {
+                from: None,
                 project: "sam".into(),
                 title: "测".repeat(MAX_TITLE_CHARS + 1),
                 thread: None,
@@ -1713,7 +1729,7 @@ mod tests {
         assert_eq!(reply.effective_thread(), t1.id);
         assert_eq!(reply.project, "host");
         assert_eq!(reply.status, TaskStatus::Open);
-        assert!(reply.title.contains(&format!("@sam#{}", t1.id)));
+        assert_eq!(reply.from.as_deref(), Some("sam"));
         assert_eq!(reply.body.as_deref(), Some("exported staticIcon(id:)"));
         assert_eq!(reply.attachments.len(), 1);
         assert_eq!(reply.attachments[0].name, "preview.png");
@@ -1728,8 +1744,9 @@ mod tests {
         assert!(record_progress(&dir, &t1.id, Some("codex"), None, None, false, Some("sam")).is_err());
 
         // Closing an already-closed task does not duplicate the auto-reply
-        let repeat = close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), Some("sam")).unwrap();
-        assert!(repeat.reply_tasks.is_empty());
+        let before = load_tasks(&dir).unwrap().len();
+        assert!(close_task(&dir, &t1.id, CloseResolution::Done, None, Vec::new(), Some("sam")).is_err());
+        assert_eq!(load_tasks(&dir).unwrap().len(), before);
 
         // Counts only include open & in_progress
         let counts = counts_by_project(&load_tasks(&dir).unwrap());
@@ -1773,6 +1790,7 @@ mod tests {
         let t = add_task(
             &dir,
             AddTaskParams {
+                from: Some("a".into()),
                 project: "b".into(),
                 title: "fix login timeout".into(),
                 thread: None,
@@ -1789,6 +1807,8 @@ mod tests {
         let fwd = forward_task(
             &dir,
             ForwardTaskParams {
+                from: Some("b".into()),
+                inherit_reply: true,
                 id: t.id.clone(),
                 targets: vec!["c".into()],
                 extra_reply_to: Vec::new(),
@@ -1798,8 +1818,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fwd.tasks.len(), 1);
-        assert_eq!(fwd.tasks[0].id, t.id);
+        assert_ne!(fwd.tasks[0].id, t.id);
+        assert_eq!(get_task(&dir, &t.id, None).unwrap().status, TaskStatus::InProgress);
         assert_eq!(fwd.tasks[0].project, "c");
+        assert_eq!(fwd.tasks[0].from.as_deref(), Some("b"));
+        assert!(fwd.tasks[0].git_head.is_none());
+        assert!(fwd.tasks[0].owner.is_none());
         assert_eq!(fwd.tasks[0].status, TaskStatus::Open);
         assert_eq!(fwd.tasks[0].body.as_deref(), Some("secret payload from A"));
         assert_eq!(fwd.tasks[0].attachments.len(), 1);
@@ -1809,7 +1833,9 @@ mod tests {
         let fwd2 = forward_task(
             &dir,
             ForwardTaskParams {
-                id: t.id.clone(),
+                from: Some("hq".into()),
+                inherit_reply: true,
+                id: fwd.tasks[0].id.clone(),
                 targets: vec!["d".into()],
                 extra_reply_to: vec!["hq".into()],
                 new_title: Some("fix login timeout (routed to d)".into()),
@@ -1823,7 +1849,7 @@ mod tests {
         // D closes as blocked -> notifies BOTH a and hq with [blocked @d#...] and inherits thread_id
         let closed = close_task(
             &dir,
-            &t.id,
+            &fwd2.tasks[0].id,
             CloseResolution::Blocked,
             Some("missing webhook secret spec".into()),
             vec![att.clone()],
@@ -1834,7 +1860,7 @@ mod tests {
         assert_eq!(closed.reply_tasks.len(), 2);
         let reply_projects: Vec<&str> = closed.reply_tasks.iter().map(|r| r.project.as_str()).collect();
         assert_eq!(reply_projects, vec!["a", "hq"]);
-        assert!(closed.reply_tasks[0].title.starts_with(&format!("[blocked @d#{}]", t.id)));
+        assert!(closed.reply_tasks[0].title.starts_with("[blocked]"));
         assert_eq!(closed.reply_tasks[0].effective_thread(), t.id);
         assert_eq!(closed.reply_tasks[1].effective_thread(), t.id);
         assert_eq!(closed.reply_tasks[0].body.as_deref(), Some("missing webhook secret spec"));
@@ -1846,7 +1872,9 @@ mod tests {
         assert!(forward_task(
             &dir,
             ForwardTaskParams {
-                id: t.id.clone(),
+                from: Some("hq".into()),
+                inherit_reply: true,
+                id: fwd2.tasks[0].id.clone(),
                 targets: vec!["e".into()],
                 extra_reply_to: Vec::new(),
                 new_title: None,
@@ -1855,11 +1883,13 @@ mod tests {
         )
         .is_err());
 
-        // 3. Fan-out forward to multiple targets removes source and clones payload + thread_id
+        // 3. Fan-out forward to multiple targets keeps source and clones payload + thread_id
         let hq_reply_id = closed.reply_tasks[1].id.clone();
         let fanout = forward_task(
             &dir,
             ForwardTaskParams {
+                from: Some("hq".into()),
+                inherit_reply: true,
                 id: hq_reply_id.clone(),
                 targets: vec!["web".into(), "ios".into()],
                 extra_reply_to: vec!["hq".into()],
@@ -1880,8 +1910,8 @@ mod tests {
         assert_eq!(fanout.tasks[1].attachments.len(), 1);
         assert_eq!(fanout.tasks[0].reply_to, vec!["hq".to_string()]);
         assert_eq!(fanout.tasks[1].reply_to, vec!["hq".to_string()]);
-        // Original hq reply task was removed
-        assert!(get_task(&dir, &hq_reply_id, None).is_err());
+        // Original hq reply task is retained
+        assert!(get_task(&dir, &hq_reply_id, None).is_ok());
 
         // 4. Reject resolution emits [rejected @web#...] with [~] marker and inherits thread_id
         let rej = close_task(
@@ -1895,7 +1925,7 @@ mod tests {
         .unwrap();
         assert_eq!(rej.task.status, TaskStatus::Rejected);
         assert_eq!(rej.reply_tasks.len(), 1);
-        assert!(rej.reply_tasks[0].title.starts_with(&format!("[rejected @web#{}]", fanout.tasks[0].id)));
+        assert!(rej.reply_tasks[0].title.starts_with("[rejected]"));
         assert_eq!(rej.reply_tasks[0].effective_thread(), t.id);
 
         // Verify thread visibility toggle in JSON

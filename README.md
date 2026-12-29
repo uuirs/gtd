@@ -15,10 +15,10 @@ For a prebuilt macOS or Linux binary, see [install.sh](install.sh). Run `gtd --h
 
 Run `gtd` in a Git checkout to list open and in-progress tasks. Use `gtd --open` for available work or `gtd --all` to include closed tasks. Read one task's details with `gtd show <id>`.
 
-A short fix can start and finish in one conversation. Create a task when another person or session needs to pick it up. For example, use the ID printed by `add` in place of `a3f9c2`.
+A short fix can start and finish in one conversation. Create a task when another person or session needs to pick it up. For example, use the ID printed by `ask` in place of `a3f9c2`.
 
 ```sh
-gtd add "Fix narrow-screen overflow" --body "Verify the sidebar at 320px and 768px."
+gtd ask "Fix narrow-screen overflow" --body "Verify the sidebar at 320px and 768px."
 gtd progress a3f9c2 "Reproduced at 320px"
 gtd progress a3f9c2 --release "Fixed width breaks tablets. Check grid min-width next."
 ```
@@ -41,16 +41,35 @@ Git projects register automatically. Linked worktrees share a queue and submodul
 ```sh
 gtd init --dir --name notes ~/Documents/notes
 gtd repos
-gtd add -p notes "Review the draft" --reply
+gtd ask -p notes "Review the draft" --reply
 ```
 
 Every task belongs to a registered project. Check aliases with `gtd repos`. If any destination or reply recipient is unregistered, the entire dispatch fails. A reply creates a task in the requesting project on close. Use `gtd forward --help` for forwarding. Non-interactive workers can send tasks outward but read only their current project's tasks.
 
 Registration follows symlinks to their real paths. If a saved root becomes a link elsewhere, restore the original directory. Missing projects stay registered until explicitly removed.
 
+### Ask for clarification
+
+For a request from another project, send a question back to the direct sender when you need a decision.
+
+```sh
+gtd ask --back a3f9c2 "Should the sidebar collapse at 320px?"
+```
+
+This closes your task as blocked and opens a separate clarification task for the sender. No one else receives the question. If there is no external sender, the command fails and leaves the task unchanged. The sender can issue a revised request when ready.
+
+### Forward a request
+
+```sh
+gtd forward a3f9c2 web ios
+gtd forward a3f9c2 android --no-inherit-reply --reply
+```
+
+Each destination gets a new ID and the original request and input attachments. Your task stays in place with its history. You can add destinations after work starts. Questions come back to the forwarding project. Results go to inherited subscribers unless you clear them with `--no-inherit-reply`. The second example requests Android’s result here only.
+
 ### Remove a project
 
-`gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and reply subscriptions block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and cancel replies to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
+`gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and return or reply routes block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and clear return and reply routes to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
 
 ## Troubleshooting `gtd init`
 

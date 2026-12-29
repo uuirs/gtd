@@ -18,10 +18,10 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     assert_eq!(global, run(&["help"]));
     assert!(global.contains("List active tasks (default)"));
     assert!(!global.contains("handoff"));
-    let add = run(&["add", "--help"]);
-    assert_eq!(add, run(&["help", "add"]));
-    assert_eq!(add, run(&["add", "-h"]));
-    assert!(add.contains("256") && add.contains("--stdin") && !add.contains("COMMANDS:"));
+    let ask = run(&["ask", "--help"]);
+    assert_eq!(ask, run(&["help", "ask"]));
+    assert_eq!(ask, run(&["ask", "-h"]));
+    assert!(ask.contains("256") && ask.contains("--stdin") && !ask.contains("COMMANDS:"));
     let commands = global
         .split_once("COMMANDS:\n")
         .unwrap()
@@ -29,7 +29,7 @@ fn command_help_is_local_and_does_not_initialize_storage() {
         .split_once("\nGLOBAL FLAGS:")
         .unwrap()
         .0;
-    assert!(commands.contains("  add "));
+    assert!(commands.contains("  ask "));
     for line in commands
         .lines()
         .filter(|line| line.starts_with("  ") && !line.starts_with("   "))

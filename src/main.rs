@@ -254,7 +254,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     match positional[0].as_str() {
         "repos" => cmd_repos(&opts, &positional[1..]),
         "remove" => cmd_remove(&opts, &positional[1..], mode),
-        "add" => cmd_add(&opts, &cfg, &positional[1..], mode),
+        "ask" => cmd_ask(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
         "tasks" => cmd_tasks(&opts, &positional[1..], mode),
@@ -707,12 +707,37 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
-fn cmd_add(
+fn cmd_ask(
     opts: &GlobalOpts,
     cfg: &Config,
     args: &[String],
     mode: AccessMode,
 ) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "--back") {
+        let [_, id, question @ ..] = args else {
+            return Err("usage: gtd ask --back <id> <question...>".into());
+        };
+        if question.is_empty() || question.iter().any(|arg| arg.starts_with('-')) {
+            return Err("usage: gtd ask --back <id> <question...>".into());
+        }
+        let scope = resolve_task_scope(opts, mode, "ask")?;
+        let outcome = close_task(
+            &opts.root,
+            id,
+            CloseResolution::AskBack,
+            Some(question.join(" ")),
+            Vec::new(),
+            scope.as_deref(),
+        )?;
+        if opts.json {
+            println!("{}", outcome.task.to_json(mode != AccessMode::Worker).to_pretty_string());
+        } else {
+            println!("Question submitted.");
+            println!("Task returned to the requester for reconsideration.");
+            println!("No further action required.");
+        }
+        return Ok(());
+    }
     let mut explicit_project: Option<String> = None;
     let mut body: Option<String> = None;
     let mut body_stdin = false;
@@ -786,7 +811,7 @@ fn cmd_add(
     }
     if title_parts.is_empty() {
         return Err(
-            "usage: gtd add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... (title max 256 chars)"
+            "usage: gtd ask [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... (title max 256 chars)"
                 .to_string(),
         );
     }
@@ -842,6 +867,7 @@ fn cmd_add(
     let item = add_task(
         &opts.root,
         AddTaskParams {
+            from: cwd_entry.map(|entry| entry.name).filter(|name| name != &project),
             project,
             title,
             thread,
@@ -861,7 +887,7 @@ fn cmd_add(
             format!(" ({} attachment(s))", item.attachments.len())
         };
         println!(
-            "Added task `{}` (`@{}`){att_note}: {}",
+            "Created task `{}` (`@{}`){att_note}: {}",
             item.id, item.project, item.title
         );
     }
@@ -872,11 +898,13 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     let mut id: Option<String> = None;
     let mut targets: Vec<String> = Vec::new();
     let mut auto_reply = false;
+    let mut inherit_reply = true;
     let mut extra_reply_to: Vec<String> = Vec::new();
     let mut new_title: Option<String> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--no-inherit-reply" => inherit_reply = false,
             "--reply" => auto_reply = true,
             "--reply-to" => {
                 idx += 1;
@@ -904,13 +932,13 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
 
     let Some(id) = id else {
         return Err(
-            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>]"
+            "usage: gtd forward <id> <repo>... [--no-inherit-reply] [--reply] [--reply-to <repo>]... [--title <text>]"
                 .to_string(),
         );
     };
     if targets.is_empty() {
         return Err(
-            "usage: gtd forward <id> <repo>... [--reply] [--reply-to <repo>]... [--title <text>]"
+            "usage: gtd forward <id> <repo>... [--no-inherit-reply] [--reply] [--reply-to <repo>]... [--title <text>]"
                 .to_string(),
         );
     }
@@ -925,6 +953,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         extra_reply_to.push(entry.name.clone());
     }
 
+    let from = cwd_entry.as_ref().map(|entry| entry.name.clone());
     let scope_project = match mode {
         AccessMode::Worker => {
             let Some(entry) = &cwd_entry else {
@@ -937,8 +966,8 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         }
         AccessMode::AdminNonTty => {
             let entry = cwd_entry.ok_or("cannot access repo outside the coordinator project")?;
-            // An incoming blind transfer would become readable with local show.
-            // Scope the source under the same lock that applies the transfer.
+            // An incoming blind copy would become readable with local show.
+            // Scope the source under the same lock that creates the copy.
             targets
                 .iter()
                 .any(|t| t.trim() == entry.name)
@@ -950,6 +979,8 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     let outcome = forward_task(
         &opts.root,
         ForwardTaskParams {
+            from,
+            inherit_reply,
             id,
             targets,
             extra_reply_to,
@@ -981,8 +1012,8 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     } else if outcome.tasks.len() == 1 {
         let t = &outcome.tasks[0];
         println!(
-            "Forwarded task `{}` (`@{}` -> `@{}`): {}",
-            t.id, outcome.source_project, t.project, t.title
+            "Copied task `{}` (`@{}`) to `{}` (`@{}`): {}",
+            outcome.source_id, outcome.source_project, t.id, t.project, t.title
         );
     } else {
         println!(
@@ -1093,6 +1124,11 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     if show_thread && item.effective_thread() != item.id {
         println!("Thread: `{}`", item.effective_thread());
     }
+    if show_thread {
+        if let Some(sender) = &item.from {
+            println!("From: `@{sender}`");
+        }
+    }
     println!("Title: {}", item.title);
     if let Some(owner) = &item.owner {
         println!("By: `{owner}`");
@@ -1162,12 +1198,12 @@ fn enforce_restricted_repo_target(
     }
     let cwd_repo = try_resolve_project_from_cwd(root)?.ok_or_else(|| {
         format!(
-            "cannot access repo '{req}' via '{cmd_name}' outside its workspace; delegate via 'gtd add -p {req} ...' or transfer via 'gtd forward <id> {req}'"
+            "cannot access repo '{req}' via '{cmd_name}' outside its workspace; delegate via 'gtd ask -p {req} ...' or copy via 'gtd forward <id> {req}'"
         )
     })?;
     if cwd_repo.name != req {
         return Err(format!(
-            "cannot access repo '{req}' via '{cmd_name}' from '@{}'; delegate via 'gtd add -p {req} ...' or transfer via 'gtd forward <id> {req}'",
+            "cannot access repo '{req}' via '{cmd_name}' from '@{}'; delegate via 'gtd ask -p {req} ...' or copy via 'gtd forward <id> {req}'",
             cwd_repo.name
         ));
     }
@@ -1294,9 +1330,17 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
             let mark = it.status.checkbox();
             let owner = if it.status == TaskStatus::InProgress {
                 let who = it.owner.as_deref().unwrap_or("agent");
-                if let Some(ts) = it.updated_at.as_deref().and_then(parse_rfc3339_utc) {
+                let reported = fs::metadata(task::progress_path(&opts.root, &it.id))
+                    .ok()
+                    .filter(|meta| meta.is_file())
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|age| age.as_secs() as i64);
+                let timestamp = reported.or_else(|| it.updated_at.as_deref().and_then(parse_rfc3339_utc));
+                if let Some(ts) = timestamp {
+                    let label = if reported.is_some() { "last report" } else { "updated" };
                     let elapsed = format_duration_short((now_unix_secs() - ts).max(1));
-                    format!(" [by:{who}, {elapsed} ago]")
+                    format!(" [by:{who}, {label} {elapsed} ago]")
                 } else {
                     format!(" [by:{who}]")
                 }
@@ -1304,6 +1348,11 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
                 String::new()
             };
             let mut extras = Vec::new();
+            if show_thread {
+                if let Some(sender) = &it.from {
+                    extras.push(format!("from:@{sender}"));
+                }
+            }
             if show_thread && it.effective_thread() != it.id {
                 extras.push(format!("thread:{}", it.effective_thread()));
             }
@@ -1694,11 +1743,11 @@ mod integration_tests {
             .unwrap()
             .is_none());
 
-        // 7. Flat task coordination: add, tasks, progress, release, close
+        // 7. Flat task coordination: ask, tasks, progress, release, close
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "add".into(),
+            "ask".into(),
             "-p".into(),
             "sample_repo".into(),
             "implement".into(),
@@ -1712,7 +1761,7 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "add".into(),
+            "ask".into(),
             "-p".into(),
             "sample_repo".into(),
             "write".into(),
@@ -2067,6 +2116,7 @@ mod integration_tests {
         let t = add_task(
             &gtd_root,
             AddTaskParams {
+                from: None,
                 project: "hq".into(),
                 title: "route auth refresh to owner".into(),
                 thread: None,

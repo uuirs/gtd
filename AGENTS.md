@@ -2,7 +2,7 @@
 
 `gtd` is a local-first project and task management CLI for humans and AI agents (**Share work, not context**).
 Any agent without external skills can operate it directly from `gtd --help`.
-When modifying `gtd` itself, preserve the storage and read-only contracts in [docs/INVARIANTS.md](docs/INVARIANTS.md).
+When modifying `gtd` itself, preserve the storage and read-only contracts in [the current design contracts](docs/DESIGN.md#current-implementation-contracts).
 
 ## Separation of Concerns
 

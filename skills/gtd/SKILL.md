@@ -22,10 +22,14 @@ Use the supplied alias as a single literal argument. If it is missing, unknown o
 ## Read modes
 
 - `$gtd resume` and `$gtd` run `gtd resume --json`. For `$gtd resume -p <repo>`, pass the alias with `-p` and respect task access restrictions. Explain recent decisions, reasons, code-anchor drift (commits/changed files since each entry, or `unknown`), and outstanding tasks. Distinguish history from current evidence. Verify relevant files or commits as needed with read-only tools and `git --no-optional-locks`.
-- `$gtd next` lists tasks with `gtd tasks --json`. Recommend one available task by ID with reasons and a first step. Respect in-progress tasks and dependencies. If none are available, say so.
+- `$gtd next` lists tasks with `gtd tasks --json`. Recommend one available task by ID with reasons and a first step. Avoid duplicating active work. Check `gtd show <id> --json` if you need details to judge whether the task can be completed independently. If none are available, say so.
 - `$gtd status` uses `gtd tasks --all --json` and recent handoffs to summarize completed, active, open, blocked and rejected work. Identify partial coverage if results are limited.
 
 Do not start work, log progress, close or create tasks, or append handoffs in read modes. Report missing data separately from empty results.
+
+## Task guidance
+
+When authorized to publish work, use `gtd add --help` for command details. Publish one independently verifiable outcome per task. Put the source, ordered steps and acceptance criteria in the body. Keep a regression test and the change it protects together. If later work depends on findings, wait for those findings before publishing it. Choose priorities from current goals and active work.
 
 ## Fresh session
 

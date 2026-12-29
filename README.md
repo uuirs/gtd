@@ -4,8 +4,8 @@
 
 A local-first project and task management CLI for humans and AI agents, written in pure Rust with zero external dependencies.
 
-- **Architecture & Spec**: [DESIGN.md](DESIGN.md)
-- **Agent Manual**: [AGENTS.md](AGENTS.md) or `gtd --help`
+- **Architecture & Spec**: [docs/DESIGN.md](docs/DESIGN.md)
+- **Agent Manual**: [AGENTS.md](AGENTS.md) or `gtd --help`. For one command, use `gtd add --help` or `gtd help add`.
 
 ## Why gtd
 

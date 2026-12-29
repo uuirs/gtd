@@ -2,6 +2,7 @@ mod config;
 mod git_ro;
 mod handoff;
 mod hash;
+mod help;
 mod json;
 mod registry;
 mod skill;
@@ -231,14 +232,15 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         i += 1;
     }
 
-    if positional.is_empty() {
-        positional.push("resume".into());
-    }
-    if show_help {
+    let explicit_help = positional.first().is_some_and(|s| s == "help");
+    if show_help || explicit_help {
         let cfg = Config::load(&opts.root).unwrap_or_default();
         let mode = detect_access_mode(&cfg, &opts.root);
-        print_help(mode);
-        return Ok(());
+        let topic = positional.get(usize::from(explicit_help));
+        return help::print_help(mode, topic.map(String::as_str));
+    }
+    if positional.is_empty() {
+        positional.push("resume".into());
     }
 
     if positional[0] == "install-skill" {
@@ -281,153 +283,6 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
         other => Err(format!("unknown command '{other}'. Run `gtd --help`.")),
     }
-}
-
-fn print_help(mode: AccessMode) {
-    let ver = env!("CARGO_PKG_VERSION");
-    match mode {
-        AccessMode::Worker => {
-            println!(
-                "gtd {ver} — Local-first repo & task CLI\n\
-                 Share work, not context.\n\n\
-                 USAGE:\n\
-                   gtd [--json] <command> [args]\n\n\
-                 COMMANDS:\n\
-                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
-                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
-                   repos                                        List registered repos and active task counts\n\
-                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]...\n\
-                                                                Add a task (title <= 256 chars; put details in --body/--stdin)\n\
-                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
-                                                                Forward a current repo task (envelope + attachments) to target repo(s)\n\
-                   show <id> [--export [dir]]                   Show current repo task details & optionally export attachments\n\
-                   tasks [--all|--open] [--limit <n>] [--offset <n>]\n\
-                                                                List current repo tasks (titles & metadata)\n\
-                   progress <id> [note...|--stdin] [--by <label>] [--release]\n\
-                                                                Append progress (moves [ ] -> [@] with code anchor), or --release back to [ ]\n\
-                   close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...\n\
-                                                                Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
-                 GLOBAL FLAGS:\n\
-                   --json    Machine-readable JSON output\n\
-                   --all     Include closed tasks\n\n\
-                 WORKFLOW:\n\
-                   1. Run `gtd tasks --open --json` in the current repo.\n\
-                   2. Inspect a task with `gtd show <id>`.\n\
-                   3. Log start/progress with `gtd progress <id> [note|--stdin]` (records code anchor).\n\
-                   4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`."
-            );
-        }
-        AccessMode::AdminNonTty => {
-            println!(
-                "gtd {ver} — Local-first repo & task CLI (Coordinator Mode)\n\
-                 Share work, not context.\n\n\
-                 USAGE:\n\
-                   gtd [--json] <command> [args]\n\n\
-                 COMMANDS:\n\
-                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
-                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
-                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
-                   repos                                        List registered repos and active task counts\n\
-                   prune [--dry-run]                            Remove missing repos and unused attachments\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
-                                                                Dispatch a task (title <= 256 chars; use --reply for auto-reply)\n\
-                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
-                                                                Transparently forward/re-route an open task (without opening body/attachments)\n\
-                   tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]\n\
-                                                                List tasks across repos (titles, status, thread & metadata only)\n\n\
-                 GLOBAL FLAGS:\n\
-                   --json                Machine-readable JSON output\n\
-                   -A, --all-projects    Operate across all repos (task metadata only)\n\
-                   --all                 Include closed tasks\n\n\
-                 COORDINATOR WORKFLOW:\n\
-                   1. Inspect the global board with `gtd repos --json` and `gtd tasks -A --json` (titles & thread only).\n\
-                   2. Forward incoming or misrouted tasks with `gtd forward <id> <repo>... [--reply]` without opening their contents.\n\
-                   3. Trace cross-repo chains with `gtd tasks -A --all --thread <id>` and dispatch new work via `gtd add -p <repo> <title> --reply`."
-            );
-        }
-        AccessMode::Full => {
-            println!(
-                "gtd {ver} — Local-first repo & task CLI for humans and AI agents\n\
-                 Share work, not context.\n\n\
-                 USAGE:\n\
-                   gtd [--json] [--root <dir>] <command> [args]\n\n\
-                 COMMANDS:\n\
-                   install-skill codex [--force]               Install the user-level Codex skill $gtd\n\
-                   resume [-p <repo>] [--limit N] [--since YYYY-MM-DD]    Recent handoffs and outstanding tasks (default command)\n\
-                   fresh <text>|--stdin                         Save handoff and print manual session steps\n\
-                   handoff [-p <repo>] <text>|--stdin           Append daily handoff (auto-commits if workspace is Git)\n\
-                   init [--name <alias>] [dir]                  Register an existing Git working tree\n\
-                   repos                                        List registered repos and active task counts\n\
-                   prune [--dry-run]                            Remove missing repos and unused attachments\n\
-                   add [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <r>]... [--thread <id>]\n\
-                                                                Add a task (title <= 256 chars; put details in --body/--stdin)\n\
-                   forward <id> <repo>... [--reply] [--reply-to <r>]... [--title <text>]\n\
-                                                                Forward/re-route a task envelope (body + attachments) to target repo(s)\n\
-                   show <id> [--export [dir]]                   Show task details (and optionally export attachments to a dir)\n\
-                   tasks [repo|.] [-A] [--all|--open] [--thread <id>] [--limit <n>] [--offset <n>]\n\
-                                                                List tasks (CWD repo; requires <repo> or -A outside git)\n\
-                   progress <id> [note...|--stdin] [--by <label>] [--release]\n\
-                                                                Append progress (moves [ ] -> [@] with code anchor), or --release back to [ ]\n\
-                   close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...\n\
-                                                                Close a task as done [x] (default), rejected [~], or blocked [?]\n\n\
-                 GLOBAL FLAGS:\n\
-                   --json                Machine-readable JSON output (preferred for AI agents)\n\
-                   -A, --all-projects    Operate across all registered repos even inside a repo\n\
-                   --all                 Include closed tasks\n\
-                   --root <dir>          Override workspace directory\n\n\
-                 AGENT WORKFLOW:\n\
-                   1. Inside a repo, run `gtd tasks --json` for the current repo.\n\
-                   2. Inspect a task with `gtd show <id>`.\n\
-                   3. Log start/progress with `gtd progress <id> [note|--stdin]` (records code anchor).\n\
-                   4. Finish with `gtd close <id> [--reject|--blocked] [--result <text>|--stdin]`.\n\
-                   Target repos are strictly read-only during inspection (`--no-optional-locks`)."
-            );
-        }
-    }
-    println!(
-        r#"
-RESUME OPTIONS:
-  --limit N            Read the last N handoff entries across days (positive integer).
-  --since YYYY-MM-DD   Include handoff entries on or after this date.
-  Together, --limit caps the total within the selected date range.
-  With neither option, read the latest five entries. Bare gtd means gtd resume.
-  --handoffs-only skips tasks, including for cross-project comparisons.
-  Each entry automatically records a read-only code anchor (HEAD, branch, dirty);
-  resume reports commits and changed files since that anchor (or unknown if missing).
-
-SESSION HANDOFF FOR AGENTS (no skill or task required):
-  When the user requests a handoff, use the current repo by default.
-  For a named repo, add -p <repo> to BOTH commands. Never fall back on error.
-  1. Read recent entries with `gtd resume --handoffs-only --limit 5 --json`. Stop if the read fails.
-  2. Compare this session with those entries. Skip writing if nothing material changed.
-     Body-hash dedup only prevents identical retries; semantic dedup is your job.
-     Record ONLY decisions, reasons, evidence (relative paths/symbols/commits), and corrections.
-     Put follow-up actions and remaining work into tasks with `gtd add` instead of handoff.
-     Do NOT record facts git already knows (push status, commit lists, test counts, branch/HEAD).
-     Keep entries concise (<= 2KB soft limit; larger entries warn on stderr).
-     Omit secrets, raw transcripts and bulk logs.
-  3. Send the summary as literal text to `gtd handoff --stdin --json`.
-     If the GTD workspace is a Git repo, GTD auto-commits the entry; otherwise it appends
-     atomically without Git. Report appended=true (saved) or appended=false (already recorded today).
-     Never initialize or push the workspace Git repo.
-
-FRESH SESSION FOR AGENTS ($gtd fresh):
-  gtd fresh <text> or --stdin saves in the current project and prints next steps.
-  Only the host can create a session.
-  1. Only on explicit request, perform the current project handoff above.
-     Continue if saved, already recorded or no update was needed. Stop on errors.
-  2. Open one independent session in the same project and working directory.
-     Keep this session open. Never fork or copy chat history.
-  3. Send only `$gtd` if the skill is installed. Otherwise send this prompt:
-     Run `gtd resume --json`.
-     Summarize decisions, reasons, anchor drift and open tasks without making changes.
-  If the host cannot open a session, give the user the prompt to run manually."#
-    );
 }
 
 fn ensure_workspace_initialized(root: &Path) -> Result<bool, String> {

@@ -1222,12 +1222,14 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     let show_thread = mode != AccessMode::Worker;
     let mut filter_proj: Option<String> = None;
     let mut filter_thread: Option<String> = None;
+    let mut sent = false;
     let mut open_only = false;
     let mut limit: Option<usize> = None;
     let mut offset: usize = 0;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--sent" => sent = true,
             "--open" => open_only = true,
             "--thread" => {
                 if restricted {
@@ -1272,6 +1274,9 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     if open_only && opts.all {
         return Err("cannot combine --open and --all".into());
     }
+    if sent && (filter_proj.is_some() || opts.all_projects || filter_thread.is_some()) {
+        return Err("cannot combine --sent with a project, -A/--all-projects or --thread".into());
+    }
     if filter_proj.is_some() && opts.all_projects {
         return Err("cannot combine <project> with -A/--all-projects".to_string());
     }
@@ -1279,7 +1284,13 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         enforce_restricted_repo_target(&opts.root, filter_proj.as_deref(), "tasks")?;
     }
 
-    if filter_proj.as_deref() == Some(".") {
+    if sent {
+        filter_proj = Some(
+            try_resolve_project_from_cwd(&opts.root)?
+                .ok_or("--sent requires a current Git project or registered directory")?
+                .name,
+        );
+    } else if filter_proj.as_deref() == Some(".") {
         filter_proj = Some(resolve_project_from_cwd(&opts.root)?.name);
     } else if filter_proj.is_none() && !opts.all_projects {
         let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
@@ -1293,7 +1304,14 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         .into_iter()
         .filter(|it| {
             if let Some(p) = &filter_proj {
-                if &it.project != p {
+                if sent {
+                    if it.kind != task::TaskKind::Request
+                        || it.from.as_ref() != Some(p)
+                        || &it.project == p
+                    {
+                        return false;
+                    }
+                } else if &it.project != p {
                     return false;
                 }
             }
@@ -1320,7 +1338,13 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     if opts.json {
         let arr = JsonValue::Array(
             page.iter()
-                .map(|i| i.to_summary_json(show_thread))
+                .map(|i| {
+                    if sent {
+                        i.to_sent_json()
+                    } else {
+                        i.to_summary_json(show_thread)
+                    }
+                })
                 .collect(),
         );
         println!("{}", arr.to_pretty_string());
@@ -1328,13 +1352,24 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         if total > 0 {
             println!("No tasks in this page (total {total}, offset {offset}).");
         } else if let Some(p) = &filter_proj {
-            println!("No tasks found for `@{p}`.");
+            if sent {
+                println!("No matching requests sent by `@{p}`.");
+            } else {
+                println!("No tasks found for `@{p}`.");
+            }
         } else {
             println!("No tasks found.");
         }
     } else {
         for it in &page {
             let mark = it.status.checkbox();
+            if sent {
+                println!(
+                    "- {mark} `{}` `[{}]` `@{}` {}",
+                    it.id, it.date, it.project, it.title
+                );
+                continue;
+            }
             let owner = if it.status == TaskStatus::InProgress {
                 let who = it.owner.as_deref().unwrap_or("agent");
                 let reported = fs::metadata(task::progress_path(&opts.root, &it.id))
@@ -1391,9 +1426,15 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
             let start = offset + 1;
             let end = offset + page.len();
             if end < total {
+                let scope_hint = match (sent, open_only, opts.all) {
+                    (true, true, _) => " --sent --open",
+                    (true, _, true) => " --sent --all",
+                    (true, _, _) => " --sent",
+                    _ => "",
+                };
                 let lim_hint = limit.map(|l| format!(" --limit {l}")).unwrap_or_default();
                 println!(
-                    "_Showing {start}-{end} of {total} task(s) (next: --offset {end}{lim_hint})._"
+                    "_Showing {start}-{end} of {total} task(s) (next:{scope_hint} --offset {end}{lim_hint})._"
                 );
             } else {
                 println!("_Showing {start}-{end} of {total} task(s)._");
@@ -1481,15 +1522,49 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         scope.as_deref(),
     )?;
 
+    let repeated = action != ProgressEvent::Progress
+        && outcome
+            .entry
+            .as_ref()
+            .is_none_or(|e| e.event == ProgressEvent::Progress);
     let show_thread = mode != AccessMode::Worker;
     if opts.json {
         let mut obj = outcome.task.to_json(show_thread);
         if let JsonValue::Object(ref mut fields) = obj {
             fields.push(("started".to_string(), JsonValue::Bool(outcome.started)));
-            fields.push(("entry".to_string(), outcome.entry.to_json(None)));
+            fields.push(("already_in_state".into(), JsonValue::Bool(repeated)));
+            if repeated {
+                fields.push((
+                    "previous_update_at".into(),
+                    JsonValue::opt_str(outcome.previous_update_at.as_deref()),
+                ));
+            }
+            fields.push((
+                "entry".to_string(),
+                outcome
+                    .entry
+                    .as_ref()
+                    .map_or(JsonValue::Null, |e| e.to_json(None)),
+            ));
         }
         println!("{}", obj.to_pretty_string());
-    } else if outcome.entry.event == ProgressEvent::Release {
+    } else if repeated {
+        let state = if action == ProgressEvent::Start {
+            "already started"
+        } else {
+            "already open"
+        };
+        let last = outcome.previous_update_at.as_deref().unwrap_or("unknown");
+        let note = if outcome.entry.is_some() {
+            ". Note appended"
+        } else {
+            ""
+        };
+        println!(
+            "Task `{}` (`@{}`) {state}. Last update before this command: {last}{note}.",
+            outcome.task.id, outcome.task.project
+        );
+    } else if action == ProgressEvent::Release {
         println!(
             "Released task `{}` (`@{}`) back to open: {}",
             outcome.task.id, outcome.task.project, outcome.task.title

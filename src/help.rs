@@ -51,12 +51,12 @@ fn commands(mode: AccessMode) -> Vec<Command> {
     );
     add(
         if worker {
-            "tasks [--open|--all] [--limit <n>] [--offset <n>]"
+            "tasks [--sent] [--open|--all] [--limit <n>] [--offset <n>]"
         } else {
-            "tasks [project|.] [-A] [--open|--all] [--thread <id>] [--limit <n>] [--offset <n>]"
+            "tasks [project|.|-A|--sent] [--open|--all] [--thread <id>] [--limit <n>] [--offset <n>]"
         },
-        "List active tasks (default).",
-        "Active includes open and in-progress tasks. --open excludes work in progress.\n--all includes closed tasks. --offset skips entries before --limit applies.",
+        "List active tasks (default). Use --sent for outgoing requests.",
+        "--sent lists requests sent directly from this project by ask or forward. Only destination, ID, title, creation time and status are shown. Use --sent on its own or with status and pagination flags.\nActive includes open and in-progress tasks. --open excludes work in progress.\n--all includes closed tasks. --offset skips entries before --limit applies.",
     );
     add(
         "show <id> [--export [dir]]",
@@ -66,7 +66,7 @@ fn commands(mode: AccessMode) -> Vec<Command> {
     add(
             "update <id> [note...|--stdin] [--by <label>] [--start|--release]",
             "Append a note, start work or hand it off.",
-            "Updates append to active tasks without changing status or owner. --by labels the author.\n--start moves open work to in progress and sets the owner. --release returns it to open and clears the owner. Repeating either flag on a later update just logs an entry.\n\n  gtd update a3f9c2 --start\n  gtd update a3f9c2 \"Reproduced the timeout.\"\n\n  gtd update a3f9c2 --release \"Test added. Fix the timeout next.\"",
+            "A plain update requires a nonempty note. --by optionally labels the author.\n--start moves open work to in progress and sets the owner. --release returns it to open and clears the owner.\nIf already in that state, show the previous update time and append only a supplied note.\n\n  gtd update a3f9c2 --start\n  gtd update a3f9c2 \"Reproduced the timeout.\"\n\n  gtd update a3f9c2 --release \"Test added. Fix the timeout next.\"",
         );
     add(
             "close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...",

@@ -35,6 +35,22 @@ The default command lists active tasks. There is no separate session lifecycle, 
 - **One task per detail operation.** In `update a0fb46 d10519` the second value is a note. In `forward a0fb46 d10519 backend` it is a destination. In `show a0fb46 --export d10519` it is a directory. Guessing from the ID shape could change existing actions. Multi-ID reads would also need rules for duplicate IDs, export collisions and partial failures. Scan summaries with `tasks`, then compose individual calls in a shell or aggregate JSON in the caller. Revisit if process startup becomes a measured bottleneck.
 - **Self-contained help.** Share command definitions across the overview and detailed help. Show only available commands for the caller's access mode.
 
+## Scheduling and runtime control
+
+**gtd records work. Runtimes execute it.** Delivery gives the receiving project control of the task. A scheduler can use the existing CLI for polling, dispatch and recovery within its access scope. It owns the mapping from workspace, project and task ID to a live run, along with retries, concurrency limits and interruption.
+
+1. In the receiving project, poll `gtd --json --open` and inspect `kind`. Responses can be open too. Read the selected task with `gtd --json show <id>` before deciding what to run. The sender's `--sent` view tracks deliveries.
+2. Call `gtd --json update <id> --start` without a note. Only `started: true` confirms this caller changed open to in progress under the task lock. A successful exit alone also covers retries. On `already_in_state: true`, reconcile with the runtime before launching anything.
+3. Append checkpoints with `update`. After a restart, compare active tasks with the runtime's run records. A crash can occur between marking a task started and launching the process. Neither a timestamp nor an author label proves liveness. A release makes work available again and cannot stop a running process. Confirm the old run has stopped before requeuing. Preserve terminal results.
+
+Polling returns snapshots. It can miss intermediate transitions and offers no exactly-once execution guarantee. A runtime that needs stronger guarantees must coordinate its own run records and make retries safe.
+
+### Requests to stop work
+
+If A asks B to stop task `abc123`, A can send a fresh request with `gtd ask -p B "Please stop abc123. The rollout was cancelled." --reply`. B decides whether to stop, continue or report that the work already ended. The message leaves the original task and any forwarded copies unchanged. A reply records B's decision. The runtime must separately verify that execution stopped.
+
+Timely intervention requires a runtime that can locate a live run and steer or interrupt it. Free text and shared threads cannot safely identify or authorize a cancellation. Defer `ask --withdraw` until a scheduler needs machine-readable stop requests. At that point define an explicit target ID, sender authorization, duplicate handling and acknowledgement for races with completion. Keep the decision with the receiving project.
+
 ## Project resolution
 
 The workspace defaults to `~/.gtd`. Precedence is `--root`, then `GTD_ROOT`, then the default. Keep project registration and optional policy in the workspace. The workspace itself is excluded from project discovery.
@@ -51,13 +67,19 @@ Canonical absolute paths unify shortcuts across platforms without inode tracking
 
 Authorized agents should be able to cover a workflow together. Keep execution with the owning project and give coordinators only the additional visibility needed to route work.
 
-- Workers can list aliases and send work outward, but task reads and updates stay local. Hide thread IDs and direct sender aliases from workers, including in generated reply titles and fallback bodies.
+- Workers can list aliases and send work outward. Task details and updates stay local. Hide thread IDs and direct sender aliases from workers, including in generated reply titles and fallback bodies.
 - Coordinators in registered `admin_repos` projects have the ordinary local task lifecycle, including replies. Across projects they can inspect summaries, direct senders and threads and forward tasks blind. They cannot open, export, update or close external tasks, or forward an external task into their own readable queue. This also applies to a list of destinations. Coordinators may unregister empty projects. They can remove task data only for their own project. Workers cannot remove projects.
 - Full mode permits cross-project access. Policy settings control non-interactive restrictions and the optional human environment check.
 
 Every task belongs to a registered project. No alias has special fallback behavior. Validate the full set of destinations and reply recipients under the task lock before dispatch, including inherited recipients on forward and automatic replies on close. Reject a missing project field instead of guessing ownership. Serialize registry changes with task writes so removal cannot invalidate a dispatch.
 
 A disconnected volume is not evidence that a project should be deleted. Require one explicit alias for removal. Refuse if any tasks or return or reply routes remain unless `--with-tasks` is present. That flag also removes the alias from sender fields and reply lists so a future project cannot inherit old notifications. Delete only the selected tasks' progress and attachment blobs no other task references. Never remove target files or sweep unrelated workspace data. Write the task index before removing files and registration. An interruption can leave unused files or an empty registration, but cannot leave surviving tasks without an owner.
+
+### Directly sent requests
+
+Delivery gives the destination ownership of its task. In every access mode, `tasks --sent` requires a current project and selects only external requests whose stored `from` equals that project. Exclude responses and downstream copies. Never infer a sender from a thread or reply list. Filter by status before pagination. Reject explicit projects, all-project scope and thread filters.
+
+Allow only ID, destination, title, creation date/time and status in the sent view. Do not read progress files or inspect recipient repositories to render it. Existing detail and mutation permissions still apply. This is a view of the current index, so removing tasks or clearing sender routes also removes their entries from the view.
 
 ### Requests, questions and results
 
@@ -82,5 +104,5 @@ Revisit these decisions with reasons, migration impact and tests.
 - **Read-only targets.** Never write configuration or caches into inspected projects or run their code. Git probes use `--no-optional-locks` and read-only operations. Progress captures HEAD, branch and dirty state when available. `show` reports changes since each anchor, with unknown drift for unavailable revisions.
 - **Lightweight index.** Only `src/task.rs` accesses `TASKS.md`. Allowed metadata keys are `kind`, `from`, `thread`, `created_at`, `updated_at`, `git`, `reply_to`, `body`, `result`, `attach` and `result_attach`. Keep history out of the index. Listings omit body, result and progress. Titles are limited to 256 characters. Payloads over 4 KB warn on stderr without corrupting JSON.
 - **Atomic index writes.** Use an exclusive lockfile with stale-lock recovery, sync the temporary file, rename it and sync the parent. Keep task IDs at six hexadecimal characters.
-- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. Plain `update` preserves the index, including status and owner. `--start` moves `[ ]` to `[@]` and sets the owner. `--release` moves `[@]` to `[ ]` and clears the owner. The flags are mutually exclusive. Log actual transitions as `start` or `release`. An update targeting the current state appends a normal `progress` event. Preserve the JSON `progress` array and old entries. Reject updates to closed tasks. For in-progress rows, the text list estimates the last report from log modification time and falls back to the indexed update time. Neither indicates worker liveness. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
+- **Append-only progress.** Append to `progress/<id>.md` with a file lock and `sync_data`, preserving all prior bytes. Plain `update` preserves the index, including status and owner. `--start` moves `[ ]` to `[@]` and sets the owner. `--release` moves `[@]` to `[ ]` and clears the owner. The flags are mutually exclusive. Log actual transitions as `start` or `release`. Plain updates require a nonblank note. A repeated state request succeeds and reports the last logged timestamp under the task lock, falling back to indexed update or creation time. With a note it appends a normal `progress` event. Without one it leaves both files untouched. JSON includes `already_in_state`, plus `previous_update_at` on retries and a null `entry` when nothing was appended. Author labels grant no exclusive rights. Preserve the JSON `progress` array and old entries. Reject updates to closed tasks. For in-progress rows, the text list estimates the last report from log modification time and falls back to the indexed update time. Neither indicates worker liveness. No lease or expiry. Only explicit project deletion with `--with-tasks` removes task logs.
 - **Terminal outcomes.** Done `[x]`, rejected `[~]` and blocked `[?]` all close a task. Under the task lock, reject every subsequent close with `already_closed` before changing results or sending replies. The active list excludes them. A pause alone leaves the task active.

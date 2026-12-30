@@ -4,14 +4,14 @@ Use `gtd --help` and `gtd <command> --help` for the installed interface. Prefer 
 
 ## Scope
 
-Stay in the current project unless explicitly asked to work elsewhere. Never default to all projects. Use registered aliases for destinations and reply recipients. Git working trees resolve automatically. Register an ordinary directory only on request with `gtd init --dir`. Do not initialize Git on the user's behalf. Only use `remove --with-tasks` when deletion of task history is explicitly requested.
+Stay in the current project unless explicitly asked to work elsewhere. Never default to all projects. Use registered aliases for destinations and reply recipients. Use `gtd --sent` to check requests dispatched directly from this project. The recipient owns each dispatched task. Git working trees resolve automatically. Register an ordinary directory only on request with `gtd init --dir`. Do not initialize Git on the user's behalf. Only use `remove --with-tasks` when deletion of task history is explicitly requested.
 
 ## When to record work
 
 A new session needs no task. Finish small, self-contained work directly. Publish an independently verifiable outcome when coordinating with someone else or leaving unfinished work for later.
 
 - Read `gtd` for active tasks and `gtd show <id>` for details. Verify old notes against current evidence. A request for status or advice does not authorize task changes.
-- Start authorized work on an open task with `gtd update <id> --start`. For a requested progress update, use `gtd update <id> "note"` or `--stdin`. This appends evidence without changing status or owner. Never start or release a task just to record a note.
+- Start authorized work on an open task with `gtd update <id> --start`. For a requested progress update, use `gtd update <id> "note"` or `--stdin`. This appends evidence without changing status or owner. Never start or release a task just to record a note. If work has already started, check the last update and current evidence before resuming. A timestamp alone cannot establish that another agent has stopped.
 - When pausing, record useful findings, failed approaches and the next concrete check. Keep the current state across sessions. Use `gtd update <id> --release --stdin` only when handing work back to the open queue. For untracked work that needs follow-up, put that context in a new open task's body.
 - Close when the requested outcome is delivered and verified. Use `gtd close <id> --result "…"` with the outcome and supporting evidence. If the original outcome is still pending, keep the task active. Use `--reject` or `--blocked` only for a final refusal or blocker that ends this request. All three outcomes are terminal and may send requested replies.
 - Keep lasting decisions in project docs. Omit credentials and transcripts.

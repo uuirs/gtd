@@ -390,6 +390,9 @@ fn coordinator_works_locally_and_routes_blind() {
     let routed = admin(&["forward", id, "backend", "--reply"]);
     assert!(!routed.contains("private notes"));
     let id = task_id(&routed);
+    let sent = admin(&["--sent"]);
+    assert!(sent.contains(id) && !sent.contains("private notes") && !sent.contains("thread"));
+    assert!(!cli(&hq, &ws, &["--sent", "client"]).status.success());
     assert!(success(cli(&b, &ws, &["show", id])).contains("private notes"));
     success(cli(&b, &ws, &["close", id, "--result", "fixed"]));
     let replies = admin(&["--open"]);
@@ -871,10 +874,156 @@ fn updates_append_and_only_explicit_transitions_change_the_index() {
     let history = run(&["show", id]);
     assert_eq!(history.matches("\"event\": \"start\"").count(), 1);
     assert_eq!(history.matches("\"event\": \"release\"").count(), 1);
-    assert_eq!(history.matches("\"event\": \"progress\"").count(), 4);
+    assert_eq!(history.matches("\"event\": \"progress\"").count(), 3);
     run(&["close", id]);
     let closed = log();
     assert!(!cli(&dir, &ws, &["update", id, "late"]).status.success());
     assert_eq!(closed, log());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn update_retries_report_previous_time_without_refreshing_activity() {
+    let base = unique_tmp("update-retry");
+    let ws = base.join("workspace");
+    let dir = base.join("project");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| success(cli(&dir, &ws, args));
+    run(&["init", "--dir"]);
+    let added = run(&["ask", "review"]);
+    let id = task_id(&added);
+    let path = ws.join("progress").join(format!("{id}.md"));
+    let index = || fs::read(ws.join("TASKS.md")).unwrap();
+    let open = index();
+    for args in [
+        &["update", id][..],
+        &["update", id, "  "],
+        &["update", id, "--stdin"],
+    ] {
+        let out = cli(&dir, &ws, args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid_argument"));
+    }
+    let fresh = run(&["update", id, "--release"]);
+    assert!(fresh.contains("\"previous_update_at\": \""));
+    assert!(!path.exists());
+    assert_eq!(open, index());
+    for (flag, expected) in [
+        ("--start", "already started"),
+        ("--release", "already open"),
+    ] {
+        run(&["update", id, flag, "--by", "alice"]);
+        run(&["update", id, "checkpoint"]);
+        // Give the last note a distinct timestamp in the isolated fixture.
+        let log = fs::read_to_string(&path).unwrap();
+        let pos = log.rfind("gtd-progress at=").unwrap() + "gtd-progress at=".len();
+        let old = "2025-03-04T05:06:07Z";
+        let mut fixture = log;
+        fixture.replace_range(pos..pos + old.len(), old);
+        fs::write(&path, &fixture).unwrap();
+        let before = index();
+        let out = cli_plain(&dir, &ws, &["update", id, flag, "--by", "bob"]);
+        assert!(out.stderr.is_empty());
+        let text = success(out);
+        assert!(
+            text.contains(expected) && text.contains(old) && !text.contains("alice"),
+            "{text}"
+        );
+        let json = run(&["update", id, flag]);
+        assert!(json.contains("\"already_in_state\": true") && json.contains("\"entry\": null"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+        let with_note = run(&["update", id, flag, "new evidence"]);
+        assert!(with_note.contains(&format!("\"previous_update_at\": \"{old}\"")));
+        assert!(with_note.contains("\"event\": \"progress\""));
+        assert_eq!(index(), before);
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(&fixture) && after.ends_with("new evidence\n"));
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn sent_lists_only_direct_requests_and_preserves_recipient_privacy() {
+    let base = unique_tmp("sent");
+    let ws = base.join("workspace");
+    let [a, b, c, d] = ["client", "api", "web", "ios"].map(|name| base.join(name));
+    for dir in [&a, &b, &c, &d] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    let client = |args: &[&str]| success(cli(&a, &ws, args));
+    let api = |args: &[&str]| success(cli(&b, &ws, args));
+    client(&["ask", "local"]);
+    api(&["ask", "-p", "client", "incoming"]);
+    let request = client(&[
+        "ask",
+        "-p",
+        "api",
+        "login",
+        "--body",
+        "private body",
+        "--reply",
+    ]);
+    let id = task_id(&request);
+    let follow = api(&["forward", id, "web"]);
+    let downstream = task_id(&follow);
+    let source = client(&["ask", "interfaces"]);
+    client(&["forward", task_id(&source), "web", "ios"]);
+    api(&["update", id, "--start", "--by", "alice", "private progress"]);
+    let sent = client(&["--sent"]);
+    assert_eq!(sent.matches("\"id\":").count(), 3);
+    assert!(sent.contains(id) && sent.contains("in_progress") && !sent.contains(downstream));
+    for hidden in [
+        "local",
+        "incoming",
+        "alice",
+        "private",
+        "owner",
+        "updated_at",
+        "attachment",
+        "thread",
+        "from",
+        "body",
+        "result",
+        "reply_to",
+    ] {
+        assert!(!sent.contains(hidden), "{hidden}: {sent}");
+    }
+    let text = success(cli_plain(&a, &ws, &["--sent"]));
+    assert!(text.contains("[@]") && text.contains("@api") && text.contains("login"));
+    assert!(!text.contains("alice") && !text.contains("last report") && !text.contains("+body"));
+    assert_eq!(
+        client(&["tasks", "--sent", "--open"])
+            .matches("\"id\":")
+            .count(),
+        2
+    );
+    assert!(!client(&["--sent", "--open"]).contains(id));
+    assert_eq!(
+        client(&["--sent", "--limit", "1", "--offset", "1"])
+            .matches("\"id\":")
+            .count(),
+        1
+    );
+    assert!(!client(&[]).contains(id));
+    for args in [
+        &["--sent", "api"][..],
+        &["--sent", "-A"],
+        &["--sent", "--thread", id],
+        &["show", id],
+        &["update", id, "note"],
+        &["close", id],
+    ] {
+        assert!(!cli(&a, &ws, args).status.success());
+    }
+    assert!(!cli(&base, &ws, &["--sent"]).status.success());
+    api(&["close", id, "--result", "private result"]);
+    assert!(!client(&["--sent"]).contains(id));
+    let all = client(&["--sent", "--all"]);
+    assert!(all.contains(id) && all.contains("\"done\"") && !all.contains("result"));
+    let api_sent = api(&["--sent", "--all"]);
+    assert!(api_sent.contains(downstream) && !api_sent.contains("[reply]"));
+    assert_eq!(api_sent.matches("\"id\":").count(), 2);
+    assert_eq!(success(cli(&c, &ws, &["--sent", "--all"])).trim(), "[]");
     fs::remove_dir_all(base).unwrap();
 }

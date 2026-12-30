@@ -196,7 +196,8 @@ impl ProgressEntry {
 #[derive(Debug, Clone)]
 pub struct ProgressOutcome {
     pub task: TaskItem,
-    pub entry: ProgressEntry,
+    pub entry: Option<ProgressEntry>,
+    pub previous_update_at: Option<String>,
     pub started: bool,
 }
 
@@ -264,6 +265,18 @@ impl TaskItem {
             .as_deref()
             .filter(|t| !t.is_empty())
             .unwrap_or(&self.id)
+    }
+
+    /// Allowlist dispatch metadata. Recipient activity and reply routes stay private.
+    pub fn to_sent_json(&self) -> JsonValue {
+        JsonValue::obj(vec![
+            ("id", JsonValue::Str(self.id.clone())),
+            ("status", JsonValue::Str(self.status.as_str().into())),
+            ("date", JsonValue::Str(self.date.clone())),
+            ("created_at", JsonValue::opt_str(self.created_at.as_deref())),
+            ("project", JsonValue::Str(self.project.clone())),
+            ("title", JsonValue::Str(self.title.clone())),
+        ])
     }
 
     /// Compact summary for `gtd tasks --json` / `gtd forward --json`: omits `body` and `result`.
@@ -1020,7 +1033,7 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
     Ok(())
 }
 
-/// Append once under the task lock. Only actual transitions rewrite the index.
+/// Append notes and real transitions under the task lock. A retry alone is read-only.
 pub fn record_progress(
     root: &Path,
     id: &str,
@@ -1058,6 +1071,29 @@ pub fn record_progress(
         _ => ProgressEvent::Progress,
     };
 
+    if action == ProgressEvent::Progress && cleaned_note.is_none() {
+        return Err("update note cannot be empty. Provide a note, --start or --release".into());
+    }
+    // Snapshot the last update before an optional retry note advances the log.
+    let previous_update_at = if action != event {
+        let last = load_progress(root, &current.id)?
+            .pop()
+            .map(|e| e.at)
+            .or_else(|| current.updated_at.clone())
+            .or_else(|| current.created_at.clone());
+        if cleaned_note.is_none() {
+            return Ok(ProgressOutcome {
+                task: current.clone(),
+                entry: None,
+                started: false,
+                previous_update_at: last,
+            });
+        }
+        last
+    } else {
+        None
+    };
+
     let sanitized_owner = owner.map(sanitize_owner);
     let now_ts = now_rfc3339_utc();
     let entry = ProgressEntry {
@@ -1091,7 +1127,8 @@ pub fn record_progress(
     }
     Ok(ProgressOutcome {
         task,
-        entry,
+        entry: Some(entry),
+        previous_update_at,
         started: event == ProgressEvent::Start,
     })
 }
@@ -1746,8 +1783,8 @@ mod tests {
         assert_eq!(p1.task.status, TaskStatus::InProgress);
         assert_eq!(p1.task.owner.as_deref(), Some("codex"));
         assert!(p1.started);
-        assert_eq!(p1.entry.event, ProgressEvent::Start);
-        assert_eq!(p1.entry.anchor, Some(anchor1.clone()));
+        assert_eq!(p1.entry.as_ref().unwrap().event, ProgressEvent::Start);
+        assert_eq!(p1.entry.as_ref().unwrap().anchor, Some(anchor1.clone()));
         // Cross-project progress is rejected
         assert!(record_progress(
             &dir,
@@ -1788,7 +1825,7 @@ mod tests {
         .unwrap();
         assert_eq!(r1.task.status, TaskStatus::Open);
         assert_eq!(r1.task.owner, None);
-        assert_eq!(r1.entry.event, ProgressEvent::Release);
+        assert_eq!(r1.entry.as_ref().unwrap().event, ProgressEvent::Release);
 
         // Progress log kept all 3 entries intact
         let entries = load_progress(&dir, &t1.id).unwrap();

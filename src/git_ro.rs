@@ -334,35 +334,72 @@ pub fn capture_anchor(repo_dir: &Path) -> Option<CodeAnchor> {
     }
 }
 
-pub fn eval_anchor(repo_dir: Option<&Path>, anchor: &CodeAnchor) -> AnchorSince {
-    let (Some(dir), Some(sha)) = (repo_dir, anchor.head.as_deref()) else {
-        return AnchorSince::Unknown;
-    };
+/// One repository and one HEAD snapshot per show invocation. Branch and dirty
+/// status belong to each individual progress entry, not the commit comparison.
+pub struct AnchorCache<'a> {
+    dir: Option<&'a Path>,
+    head: std::cell::OnceCell<Option<String>>,
+    comparisons: std::collections::HashMap<&'a str, AnchorSince>,
+}
+
+impl<'a> AnchorCache<'a> {
+    pub fn new(dir: Option<&'a Path>) -> Self {
+        Self {
+            dir,
+            head: std::cell::OnceCell::new(),
+            comparisons: Default::default(),
+        }
+    }
+
+    pub fn evaluate(&mut self, anchor: &'a CodeAnchor) -> &AnchorSince {
+        let (Some(dir), Some(sha)) = (self.dir, anchor.head.as_deref()) else {
+            return &AnchorSince::Unknown;
+        };
+        let Some(head) = self.head.get_or_init(|| {
+            git_target_ro(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+                .filter(|s| !s.is_empty())
+        }) else {
+            return &AnchorSince::Unknown;
+        };
+        self.comparisons
+            .entry(sha)
+            .or_insert_with(|| compare_anchor(dir, sha, head))
+    }
+}
+
+fn compare_anchor(dir: &Path, sha: &str, head: &str) -> AnchorSince {
+    if sha == head {
+        return AnchorSince::Ok {
+            commits: 0,
+            changed_files: Vec::new(),
+            changed_files_total: 0,
+            truncated: false,
+        };
+    }
     let commit_ref = format!("{sha}^{{commit}}");
     if git_target_ro(dir, &["rev-parse", "--verify", "--quiet", &commit_ref]).is_none() {
         return AnchorSince::Unknown;
     }
-    if git_target_ro(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
-        return AnchorSince::Unknown;
-    }
-    let range = format!("{sha}..HEAD");
+    let range = format!("{sha}..{head}");
     let Some(commits) = git_target_ro(dir, &["rev-list", "--count", &range])
         .and_then(|s| s.trim().parse::<u64>().ok())
     else {
         return AnchorSince::Unknown;
     };
-    let Some(diff_out) = git_target_ro(dir, &["diff", "--name-only", sha, "HEAD"]) else {
+    let Some(diff_out) = git_target_ro(dir, &["diff", "--name-only", sha, head]) else {
         return AnchorSince::Unknown;
     };
-    let all_files: Vec<String> = diff_out
+    let mut files = diff_out
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|line| !line.is_empty());
+    let changed_files: Vec<_> = files
+        .by_ref()
+        .take(MAX_CHANGED_FILES)
+        .map(str::to_owned)
         .collect();
-    let total = all_files.len();
+    let total = changed_files.len() + files.count();
     let truncated = total > MAX_CHANGED_FILES;
-    let changed_files = all_files.into_iter().take(MAX_CHANGED_FILES).collect();
     AnchorSince::Ok {
         commits,
         changed_files,

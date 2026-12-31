@@ -3,10 +3,40 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectEntry {
+    pub previous_names: Vec<String>,
     pub name: String,
     pub path: PathBuf,
     pub explicit_dir: bool,
     pub tags: Vec<String>,
+}
+
+pub fn check_previous_name(entries: &[ProjectEntry], name: &str) -> Result<(), String> {
+    if let Some(entry) = entries
+        .iter()
+        .find(|e| e.previous_names.iter().any(|old| old == name))
+    {
+        return Err(format!(
+            "project '{name}' was renamed to '{}'; use '{}' instead",
+            entry.name, entry.name
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_registry(entries: &[ProjectEntry]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for entry in entries {
+        if entry.path.as_os_str().is_empty() {
+            return Err(format!("missing path for '{}'", entry.name));
+        }
+        for name in std::iter::once(&entry.name).chain(&entry.previous_names) {
+            validate_project_name(name)?;
+            if !names.insert(name) {
+                return Err(format!("duplicate project alias '{name}'"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn registry_path(root: &Path) -> PathBuf {
@@ -25,23 +55,57 @@ pub fn load_registry(root: &Path) -> Result<Vec<ProjectEntry>, String> {
 
 pub fn save_registry(root: &Path, entries: &[ProjectEntry]) -> Result<(), String> {
     let path = registry_path(root);
+    validate_registry(entries)?;
     let content = serialize_projects_toml(entries);
     crate::atomic_write(&path, &content)
 }
 
-/// Registration, not current disk availability, determines whether a queue exists.
-pub fn require_registered<'a>(
-    root: &Path,
-    names: impl IntoIterator<Item = &'a String>,
-) -> Result<(), String> {
-    let entries = load_registry(root)?;
-    for name in names {
-        validate_project_name(name)?;
-        if !entries.iter().any(|entry| entry.name == *name) {
-            return Err(format!("project '{name}' is not registered"));
-        }
+/// Validate aliases against one registry snapshot, including stale dispatches.
+pub struct ProjectIndex {
+    entries: Vec<ProjectEntry>,
+    by_name: std::collections::HashMap<String, usize>,
+}
+
+impl ProjectIndex {
+    pub fn load(root: &Path) -> Result<Self, String> {
+        Ok(Self::from_entries(load_registry(root)?))
     }
-    Ok(())
+
+    pub fn from_entries(entries: Vec<ProjectEntry>) -> Self {
+        let by_name = entries
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.clone(), i))
+            .collect();
+        Self { entries, by_name }
+    }
+
+    pub fn entries(&self) -> &[ProjectEntry] {
+        &self.entries
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ProjectEntry> {
+        self.by_name.get(name).map(|&i| &self.entries[i])
+    }
+
+    pub fn require(&self, name: &str) -> Result<(), String> {
+        if self.by_name.contains_key(name) {
+            return Ok(());
+        }
+        validate_project_name(name)?;
+        check_previous_name(&self.entries, name)?;
+        Err(format!("project '{name}' is not registered"))
+    }
+
+    pub fn require_all<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a String>,
+    ) -> Result<(), String> {
+        for name in names {
+            self.require(name)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn validate_project_name(name: &str) -> Result<(), String> {
@@ -69,83 +133,50 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
 
 pub fn parse_projects_toml(content: &str) -> Result<Vec<ProjectEntry>, String> {
     let mut entries = Vec::new();
-    let mut cur_name: Option<String> = None;
-    let mut cur_path: Option<String> = None;
-    let mut explicit_dir = false;
-    let mut cur_tags: Vec<String> = Vec::new();
-    let mut in_table = false;
-
-    let flush = |in_table: bool,
-                 cur_name: &mut Option<String>,
-                 cur_path: &mut Option<String>,
-                 explicit_dir: bool,
-                 cur_tags: &mut Vec<String>,
-                 entries: &mut Vec<ProjectEntry>|
-     -> Result<(), String> {
-        if !in_table {
-            return Ok(());
-        }
-        let name = cur_name
-            .take()
-            .ok_or_else(|| "missing 'name' in [[projects]] entry".to_string())?;
-        let path = cur_path
-            .take()
-            .ok_or_else(|| format!("missing 'path' in [[projects]] entry '{name}'"))?;
-        let tags = std::mem::take(cur_tags);
-        entries.push(ProjectEntry {
-            name,
-            path: PathBuf::from(path),
-            explicit_dir,
-            tags,
-        });
-        Ok(())
-    };
-
+    let mut current: Option<ProjectEntry> = None;
     for (line_idx, raw_line) in content.lines().enumerate() {
         let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
         if line == "[[projects]]" {
-            flush(
-                in_table,
-                &mut cur_name,
-                &mut cur_path,
-                explicit_dir,
-                &mut cur_tags,
-                &mut entries,
-            )?;
-            explicit_dir = false;
-            in_table = true;
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            current = Some(ProjectEntry {
+                previous_names: vec![],
+                name: String::new(),
+                path: PathBuf::new(),
+                explicit_dir: false,
+                tags: vec![],
+            });
             continue;
         }
-        if !in_table {
+        let Some(entry) = current.as_mut() else {
             return Err(format!(
                 "unexpected line {} outside [[projects]]: {line}",
                 line_idx + 1
             ));
-        }
+        };
         let (k, v) = line
             .split_once('=')
             .ok_or_else(|| format!("invalid TOML assignment on line {}: {line}", line_idx + 1))?;
         let key = k.trim();
         let val = v.trim();
         match key {
-            "name" => cur_name = Some(parse_toml_string(val, line_idx + 1)?),
-            "path" => cur_path = Some(parse_toml_string(val, line_idx + 1)?),
-            "explicit_dir" => explicit_dir = val.parse().map_err(|_| "invalid explicit_dir")?,
-            "tags" => cur_tags = parse_toml_string_array(val, line_idx + 1)?,
+            "id" => return Err("unsupported repo ID registry; use a fresh GTD_ROOT".into()),
+            "previous_names" => entry.previous_names = parse_toml_string_array(val, line_idx + 1)?,
+            "name" => entry.name = parse_toml_string(val, line_idx + 1)?,
+            "path" => entry.path = parse_toml_string(val, line_idx + 1)?.into(),
+            "explicit_dir" => {
+                entry.explicit_dir = val.parse().map_err(|_| "invalid explicit_dir")?
+            }
+            "tags" => entry.tags = parse_toml_string_array(val, line_idx + 1)?,
             _ => {}
         }
     }
-    flush(
-        in_table,
-        &mut cur_name,
-        &mut cur_path,
-        explicit_dir,
-        &mut cur_tags,
-        &mut entries,
-    )?;
+    entries.extend(current);
+    validate_registry(&entries)?;
     Ok(entries)
 }
 
@@ -154,6 +185,14 @@ pub fn serialize_projects_toml(entries: &[ProjectEntry]) -> String {
         String::from("# Registered projects (read-only targets; projects are self-contained)\n");
     for entry in entries {
         out.push_str("\n[[projects]]\n");
+        if !entry.previous_names.is_empty() {
+            let names = entry
+                .previous_names
+                .iter()
+                .map(|n| toml_quote(n))
+                .collect::<Vec<_>>();
+            out.push_str(&format!("previous_names = [{}]\n", names.join(", ")));
+        }
         out.push_str(&format!("name = {}\n", toml_quote(&entry.name)));
         out.push_str(&format!(
             "path = {}\n",
@@ -282,15 +321,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reject_repo_ids_and_reserved_names() {
+        let entry = "[[projects]]\nname = \"a\"\npath = \"/a\"\n";
+        assert!(parse_projects_toml(&format!("{entry}id = \"p1234567890abcdef\"\n")).is_err());
+        assert!(parse_projects_toml(&format!("{entry}previous_names = [\"a\"]\n")).is_err());
+    }
+
+    #[test]
     fn test_roundtrip_registry() {
         let entries = vec![
             ProjectEntry {
+                previous_names: vec![],
                 explicit_dir: true,
                 name: "gtd".to_string(),
                 path: PathBuf::from("/path/to/gtd"),
                 tags: vec!["rust".to_string(), "cli".to_string()],
             },
             ProjectEntry {
+                previous_names: vec![],
                 explicit_dir: false,
                 name: "notes".to_string(),
                 path: PathBuf::from("/tmp/my notes"),

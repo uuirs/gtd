@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::git_ro::{AnchorSince, CodeAnchor};
 use crate::hash::Sha256;
 use crate::json::JsonValue;
-use crate::registry::require_registered;
+use crate::registry::ProjectIndex;
 use crate::time::now_rfc3339_utc;
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -19,7 +19,6 @@ const HEADER: &str = "# GTD Tasks\n\n\
 const PROGRESS_MARK: &str = "<!-- gtd-progress ";
 pub const MAX_TITLE_CHARS: usize = 256;
 pub const TASK_TEXT_SOFT_LIMIT_BYTES: usize = 4096;
-const STALE_LOCK_AGE_SECS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -138,6 +137,7 @@ impl AttachmentRef {
 pub enum ProgressEvent {
     Start,
     Progress,
+    Content,
     Release,
 }
 
@@ -146,9 +146,200 @@ impl ProgressEvent {
         match self {
             ProgressEvent::Start => "start",
             ProgressEvent::Progress => "progress",
+            ProgressEvent::Content => "content",
             ProgressEvent::Release => "release",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentUpdateMode {
+    Replace,
+    Patch,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CurrentView<'a> {
+    pub base_content: Option<&'a str>,
+    pub tail_progress: &'a [ProgressEntry],
+    pub revised: bool,
+}
+
+/// Projects the active document view from the original body and append-only log.
+/// The latest `content` revision supersedes earlier body/progress entries in the default view.
+pub fn project_current_view<'a>(
+    item: &'a TaskItem,
+    progress: &'a [ProgressEntry],
+) -> CurrentView<'a> {
+    if let Some(idx) = progress
+        .iter()
+        .rposition(|e| e.event == ProgressEvent::Content)
+    {
+        CurrentView {
+            base_content: progress[idx].note.as_deref(),
+            tail_progress: &progress[idx + 1..],
+            revised: true,
+        }
+    } else {
+        CurrentView {
+            base_content: item.body.as_deref(),
+            tail_progress: progress,
+            revised: false,
+        }
+    }
+}
+
+/// Renders the unified current document (latest content/body + subsequent progress notes).
+pub fn render_current_content(item: &TaskItem, progress: &[ProgressEntry]) -> String {
+    let view = project_current_view(item, progress);
+    let mut sections: Vec<&str> = Vec::new();
+    if let Some(base) = view.base_content {
+        if !base.is_empty() {
+            sections.push(base);
+        }
+    }
+    for entry in view.tail_progress {
+        if let Some(note) = entry.note.as_deref() {
+            if !note.is_empty() {
+                sections.push(note);
+            }
+        }
+    }
+    sections.join("\n\n")
+}
+
+/// Applies a context-matched unified diff to the current task content.
+/// Line numbers in `@@` headers are advisory; each hunk must match uniquely by content.
+pub fn apply_content_patch(current: &str, patch: &str) -> Result<String, String> {
+    let normalized_patch = patch.replace("\r\n", "\n");
+    let raw_lines: Vec<&str> = normalized_patch.lines().collect();
+    if raw_lines.is_empty() {
+        return Err("patch cannot be empty".to_string());
+    }
+
+    let mut hunks: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    let mut cur_old: Vec<String> = Vec::new();
+    let mut cur_new: Vec<String> = Vec::new();
+    let mut in_hunk = false;
+    let has_hunk_header = raw_lines.iter().any(|l| l.starts_with("@@"));
+
+    let flush_hunk = |hunks: &mut Vec<(Vec<String>, Vec<String>)>,
+                      cur_old: &mut Vec<String>,
+                      cur_new: &mut Vec<String>| {
+        if !cur_old.is_empty() || !cur_new.is_empty() {
+            hunks.push((std::mem::take(cur_old), std::mem::take(cur_new)));
+        }
+    };
+
+    for &line in &raw_lines {
+        if line.starts_with("*** Begin Patch")
+            || line.starts_with("*** End Patch")
+            || line.starts_with("*** Update File:")
+        {
+            flush_hunk(&mut hunks, &mut cur_old, &mut cur_new);
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("@@") {
+            flush_hunk(&mut hunks, &mut cur_old, &mut cur_new);
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            if line.starts_with("--- ")
+                || line.starts_with("+++ ")
+                || line.starts_with("diff ")
+                || line.starts_with("index ")
+                || line.trim().is_empty()
+            {
+                continue;
+            }
+            if !has_hunk_header
+                && (line.starts_with(' ') || line.starts_with('-') || line.starts_with('+'))
+            {
+                in_hunk = true;
+            } else {
+                return Err(format!(
+                    "invalid patch line '{line}': expected unified diff hunk ('@@', ' ', '-', '+')"
+                ));
+            }
+        }
+        if line.starts_with("\\ No newline") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(' ') {
+            cur_old.push(rest.to_string());
+            cur_new.push(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix('-') {
+            cur_old.push(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix('+') {
+            cur_new.push(rest.to_string());
+        } else if line.is_empty() {
+            cur_old.push(String::new());
+            cur_new.push(String::new());
+        } else {
+            return Err(format!(
+                "invalid patch line '{line}': lines inside a hunk must start with ' ', '-', or '+'"
+            ));
+        }
+    }
+    flush_hunk(&mut hunks, &mut cur_old, &mut cur_new);
+
+    if hunks.is_empty() {
+        return Err("patch contains no hunks".to_string());
+    }
+    if hunks.iter().all(|(old, new)| old == new) {
+        return Err("patch makes no changes".to_string());
+    }
+
+    let normalized_current = current.replace("\r\n", "\n");
+    let mut lines: Vec<String> = if normalized_current.is_empty() {
+        Vec::new()
+    } else {
+        normalized_current
+            .lines()
+            .map(ToString::to_string)
+            .collect()
+    };
+
+    for (idx, (old, new)) in hunks.into_iter().enumerate() {
+        let hunk_no = idx + 1;
+        if old.is_empty() {
+            if lines.is_empty() {
+                lines = new;
+                continue;
+            }
+            return Err(format!(
+                "patch hunk #{hunk_no} has no context or removed lines; include surrounding lines from `gtd show <id> --content`"
+            ));
+        }
+        let mut matches = Vec::new();
+        if old.len() <= lines.len() {
+            for start in 0..=(lines.len() - old.len()) {
+                if lines[start..start + old.len()] == old[..] {
+                    matches.push(start);
+                }
+            }
+        }
+        match matches.as_slice() {
+            [] => {
+                return Err(format!(
+                    "patch hunk #{hunk_no} did not match current content. Run `gtd show <id> --content` and retry."
+                ));
+            }
+            [pos] => {
+                lines.splice(*pos..(*pos + old.len()), new);
+            }
+            many => {
+                return Err(format!(
+                    "patch hunk #{hunk_no} matched {} places; include more context lines and retry.",
+                    many.len()
+                ));
+            }
+        }
+    }
+
+    Ok(lines.join("\n"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +358,8 @@ impl ProgressEntry {
             (None, ProgressEvent::Start) => " (started)".to_string(),
             (Some(by), ProgressEvent::Release) => format!(" ({by}, released)"),
             (None, ProgressEvent::Release) => " (released)".to_string(),
+            (Some(by), ProgressEvent::Content) => format!(" ({by}, content)"),
+            (None, ProgressEvent::Content) => " (content)".to_string(),
             (Some(by), ProgressEvent::Progress) => format!(" ({by})"),
             (None, ProgressEvent::Progress) => String::new(),
         }
@@ -580,14 +773,85 @@ pub fn progress_path(root: &Path, id: &str) -> PathBuf {
     progress_dir(root).join(format!("{}.md", id.to_ascii_lowercase()))
 }
 
+/// Caller holds the exclusive workspace lock, covering even the gap between
+/// staging an attachment and committing the task that references it.
+pub(crate) fn orphan_attachments(root: &Path, dry_run: bool) -> Result<(u64, u64), String> {
+    let dir = attachments_dir(root);
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(format!("cannot inspect attachment store: {e}")),
+        Ok(meta) if !meta.is_dir() => return Err("expected a real attachment directory".into()),
+        _ => {}
+    }
+    // The normal parser tolerates unknown lines. Never discard a potential
+    // reference if the index is missing or cannot be reproduced losslessly.
+    let text = fs::read_to_string(tasks_path(root))
+        .map_err(|e| format!("cannot verify attachment references: {e}"))?;
+    let items = parse_index(&text, &ProjectIndex::load(root)?)?;
+    if format_index(&items) != text {
+        return Err("cannot verify all task index fields; no attachments removed".into());
+    }
+    let live: HashSet<_> = items
+        .iter()
+        .flat_map(|item| item.attachments.iter().chain(&item.result_attachments))
+        .map(|att| att.blob.as_str())
+        .collect();
+    let scan = || -> std::io::Result<Vec<(PathBuf, u64)>> {
+        let mut candidates = Vec::new();
+        let mut buffer = [0u8; 65536];
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.len() != 16
+                || !name.bytes().all(|b| b.is_ascii_hexdigit())
+                || live.contains(name.as_str())
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            // An unrelated file can also have a hex name. Verify content first.
+            let mut file = File::open(entry.path())?;
+            let mut hash = Sha256::new();
+            let mut bytes = 0;
+            loop {
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+                bytes += n as u64;
+            }
+            if hash.finalize_hex().starts_with(&name) {
+                candidates.push((entry.path(), bytes));
+            }
+        }
+        Ok(candidates)
+    };
+    let candidates = scan().map_err(|e| format!("cannot scan attachment store: {e}"))?;
+    if !dry_run {
+        for (path, _) in &candidates {
+            fs::remove_file(path)
+                .map_err(|e| format!("failed to remove orphan attachment: {e}"))?;
+        }
+    }
+    Ok((
+        candidates.len() as u64,
+        candidates.iter().map(|(_, bytes)| bytes).sum(),
+    ))
+}
+
 /// Delete only records belonging to the named registration. Never resolve its target path.
 pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Result<usize, String> {
     let _lock = TaskLock::acquire(root)?;
     let mut projects = crate::registry::load_registry(root)?;
+    crate::registry::check_previous_name(&projects, name)?;
     let pos = projects
         .iter()
         .position(|p| p.name == name)
         .ok_or_else(|| format!("project '{name}' is not registered"))?;
+
     let (removed, mut kept): (Vec<_>, Vec<_>) = load_tasks(root)?
         .into_iter()
         .partition(|t| t.project == name);
@@ -597,8 +861,8 @@ pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Resul
             task.from = None;
             pending += 1;
         }
-        task.reply_to.retain(|alias| {
-            if alias == name {
+        task.reply_to.retain(|id| {
+            if id == name {
                 pending += 1;
                 false
             } else {
@@ -650,6 +914,7 @@ pub(crate) fn remove_project(root: &Path, name: &str, with_tasks: bool) -> Resul
             }
         }
     }
+    crate::config::set_admin(root, &projects[pos].name, false)?;
     projects.remove(pos);
     crate::registry::save_registry(root, &projects)?;
     Ok(removed.len())
@@ -661,78 +926,139 @@ pub struct TaskCounts {
     pub in_progress: usize,
 }
 
-fn tasks_path(root: &Path) -> PathBuf {
+pub(crate) fn tasks_path(root: &Path) -> PathBuf {
     root.join("TASKS.md")
 }
 
+// Keep the same inode for all waiters. Closing the handle releases the OS lock,
+// including when a writer exits without running destructors.
 pub(crate) struct TaskLock {
-    path: PathBuf,
+    _file: File,
 }
 
 impl TaskLock {
     pub(crate) fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root)
             .map_err(|e| format!("failed to create {}: {e}", root.display()))?;
-        let lock_path = root.join(".tasks.lock");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock_path)
-            {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "pid={}", std::process::id());
-                    return Ok(Self { path: lock_path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(modified) = meta.modified() {
-                            if let Ok(age) = SystemTime::now().duration_since(modified) {
-                                if age.as_secs() >= STALE_LOCK_AGE_SECS {
-                                    let _ = fs::remove_file(&lock_path);
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(
-                            "timed out waiting for task lock; another operation may be in progress"
-                                .to_string(),
-                        );
-                    }
-                    thread::sleep(Duration::from_millis(15));
-                }
-                Err(e) => {
-                    return Err(format!("failed to acquire task lock: {e}"));
-                }
-            }
-        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".tasks.lock"))
+            .map_err(|e| format!("failed to open task lock: {e}"))?;
+        lock_exclusive(&file, "task")?;
+        Ok(Self { _file: file })
     }
 }
 
-impl Drop for TaskLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+fn lock_exclusive(file: &File, label: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!("timed out waiting for {label} lock"));
+            }
+            Err(e) => return Err(format!("failed to lock {label}: {e}")),
+        }
     }
+    Ok(())
 }
 
 pub fn load_tasks(root: &Path) -> Result<Vec<TaskItem>, String> {
-    let path = tasks_path(root);
-    if !path.exists() {
-        return Ok(Vec::new());
+    load_tasks_with_index(root, &ProjectIndex::load(root)?)
+}
+
+pub fn load_tasks_with_index(
+    root: &Path,
+    projects: &ProjectIndex,
+) -> Result<Vec<TaskItem>, String> {
+    Ok(read_index(root, projects)?.map_or_else(Vec::new, |snapshot| snapshot.items))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Keep the descriptor open across slow CLI work. All index writers replace
+// TASKS.md atomically, so the old inode cannot be recycled while we hold it.
+struct IndexSnapshot {
+    file: File,
+    items: Vec<TaskItem>,
+}
+
+impl IndexSnapshot {
+    #[cfg(unix)]
+    fn is_current(&self, root: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match (self.file.metadata(), fs::metadata(tasks_path(root))) {
+            (Ok(before), Ok(now)) => before.dev() == now.dev() && before.ino() == now.ino(),
+            _ => false,
+        }
     }
-    let content =
-        fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    let items = parse_tasks_md(&content)?;
-    let owners: HashSet<_> = items.iter().map(|item| &item.project).collect();
-    require_registered(root, owners)?;
+
+    #[cfg(not(unix))]
+    fn is_current(&self, _root: &Path) -> bool {
+        false
+    }
+}
+
+fn read_index(root: &Path, projects: &ProjectIndex) -> Result<Option<IndexSnapshot>, String> {
+    let path = tasks_path(root);
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to open {}: {e}", path.display())),
+    };
+    #[cfg(test)]
+    INDEX_READS.with(|n| n.set(n.get() + 1));
+    let mut content = String::new();
+    file.read_to_string(&mut content)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    Ok(Some(IndexSnapshot {
+        file,
+        items: parse_index(&content, projects)?,
+    }))
+}
+
+pub(crate) fn parse_index(content: &str, projects: &ProjectIndex) -> Result<Vec<TaskItem>, String> {
+    let items = parse_tasks_md(content)?;
+    projects.require_all(items.iter().flat_map(|item| {
+        std::iter::once(&item.project)
+            .chain(&item.from)
+            .chain(&item.reply_to)
+    }))?;
     Ok(items)
 }
 
 fn save_tasks_unlocked(root: &Path, items: &[TaskItem]) -> Result<PathBuf, String> {
     let path = tasks_path(root);
+    crate::atomic_write(&path, &format_index(items))?;
+    Ok(path)
+}
+
+pub(crate) fn renamed_index(root: &Path, old: &str, new: &str) -> Result<Option<String>, String> {
+    let mut items = load_tasks(root)?;
+    let mut changed = false;
+    for item in &mut items {
+        for alias in std::iter::once(&mut item.project)
+            .chain(&mut item.from)
+            .chain(&mut item.reply_to)
+        {
+            if alias == old {
+                *alias = new.to_owned();
+                changed = true;
+            }
+        }
+    }
+    Ok(changed.then(|| format_index(&items)))
+}
+
+fn format_index(items: &[TaskItem]) -> String {
     let mut out = String::from(HEADER);
     if !items.is_empty() {
         out.push('\n');
@@ -740,8 +1066,7 @@ fn save_tasks_unlocked(root: &Path, items: &[TaskItem]) -> Result<PathBuf, Strin
             out.push_str(&item.format_entry());
         }
     }
-    crate::atomic_write(&path, &out)?;
-    Ok(path)
+    out
 }
 
 fn generate_task_id(root: &Path, items: &[TaskItem], project: &str, title: &str) -> String {
@@ -808,17 +1133,81 @@ fn normalize_optional_text(raw: Option<String>) -> Option<String> {
 }
 
 pub fn get_task(root: &Path, id: &str, scope_project: Option<&str>) -> Result<TaskItem, String> {
-    let items = load_tasks(root)?;
-    let item = items
-        .into_iter()
-        .find(|it| ids_match(&it.id, id))
-        .ok_or_else(|| format!("task '{id}' not found"))?;
-    if let Some(proj) = scope_project {
-        if item.project != proj {
-            return Err(format!("task '{id}' not found"));
+    let mut items = load_tasks(root)?;
+    let pos = task_position(&items, id, scope_project)?;
+    Ok(items.swap_remove(pos))
+}
+
+fn task_position(items: &[TaskItem], id: &str, scope: Option<&str>) -> Result<usize, String> {
+    items
+        .iter()
+        .position(|item| ids_match(&item.id, id) && scope.is_none_or(|p| p == item.project))
+        .ok_or_else(|| format!("task '{id}' not found"))
+}
+
+/// One command's target. Preflight checks access before Git or attachment I/O.
+/// A concurrent index replacement invalidates both the items and their positions.
+pub struct TaskEdit<'a> {
+    root: &'a Path,
+    id: &'a str,
+    scope: Option<&'a str>,
+    snapshot: Option<(IndexSnapshot, usize)>,
+}
+
+struct LockedTask {
+    _lock: TaskLock,
+    projects: ProjectIndex,
+    items: Vec<TaskItem>,
+    pos: usize,
+}
+
+impl<'a> TaskEdit<'a> {
+    pub fn new(root: &'a Path, id: &'a str, scope: Option<&'a str>) -> Self {
+        Self {
+            root,
+            id,
+            scope,
+            snapshot: None,
         }
     }
-    Ok(item)
+
+    pub fn preflight(&mut self, projects: &ProjectIndex) -> Result<&TaskItem, String> {
+        let snapshot = read_index(self.root, projects)?
+            .ok_or_else(|| format!("task '{}' not found", self.id))?;
+        let pos = task_position(&snapshot.items, self.id, self.scope)?;
+        let (snapshot, _) = self.snapshot.insert((snapshot, pos));
+        Ok(&snapshot.items[pos])
+    }
+
+    fn lock(self) -> Result<LockedTask, String> {
+        let guard = TaskLock::acquire(self.root)?;
+        let projects = ProjectIndex::load(self.root)?;
+        let (items, pos) = match self.snapshot {
+            Some((snapshot, pos)) if snapshot.is_current(self.root) => {
+                projects.require(&snapshot.items[pos].project)?;
+                (snapshot.items, pos)
+            }
+            stale => {
+                drop(stale);
+                let items = load_tasks_with_index(self.root, &projects)?;
+                let pos = task_position(&items, self.id, self.scope)?;
+                (items, pos)
+            }
+        };
+        if items[pos].status.is_closed() {
+            return Err(format!(
+                "task '{}' is already {}",
+                self.id,
+                items[pos].status.as_str()
+            ));
+        }
+        Ok(LockedTask {
+            _lock: guard,
+            projects,
+            items,
+            pos,
+        })
+    }
 }
 
 pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> {
@@ -874,13 +1263,13 @@ pub fn add_task(root: &Path, params: AddTaskParams) -> Result<TaskItem, String> 
 
     let _lock = TaskLock::acquire(root)?;
     check_stored_attachments(root, &params.attachments)?;
-    require_registered(
-        root,
+    let projects = ProjectIndex::load(root)?;
+    projects.require_all(
         std::iter::once(&params.project)
             .chain(&params.from)
             .chain(&reply_to),
     )?;
-    let mut items = load_tasks(root)?;
+    let mut items = load_tasks_with_index(root, &projects)?;
     let id = generate_task_id(root, &items, &params.project, &trimmed);
     let now_ts = now_rfc3339_utc();
     let date: String = now_ts.chars().take(10).collect();
@@ -942,6 +1331,7 @@ fn parse_progress_marker(
                 "event" => match v {
                     "start" => event = ProgressEvent::Start,
                     "release" => event = ProgressEvent::Release,
+                    "content" => event = ProgressEvent::Content,
                     _ => event = ProgressEvent::Progress,
                 },
                 "by" if !v.is_empty() => by = Some(v.to_string()),
@@ -1006,19 +1396,7 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
         .append(true)
         .open(&path)
         .map_err(|e| format!("failed to open progress log: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match file.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(15));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err("timed out waiting for progress log lock".to_string());
-            }
-            Err(e) => return Err(format!("failed to lock progress log: {e}")),
-        }
-    }
+    lock_exclusive(&file, "progress log")?;
     let marker = format_progress_marker(entry);
     let heading_meta = entry.heading_meta();
     let mut chunk = format!("\n{marker}\n## {}{heading_meta}\n", entry.at);
@@ -1035,14 +1413,13 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
 
 /// Append notes and real transitions under the task lock. A retry alone is read-only.
 pub fn record_progress(
-    root: &Path,
-    id: &str,
+    edit: TaskEdit<'_>,
     owner: Option<&str>,
     note: Option<String>,
     anchor: Option<CodeAnchor>,
     action: ProgressEvent,
-    scope_project: Option<&str>,
 ) -> Result<ProgressOutcome, String> {
+    let root = edit.root;
     let cleaned_note = normalize_optional_text(note);
     if cleaned_note
         .as_deref()
@@ -1052,19 +1429,13 @@ pub fn record_progress(
     }
 
     // Serialize the append with removal, close and forwarding, even without an index rewrite.
-    let _lock = TaskLock::acquire(root)?;
-    let mut items = load_tasks(root)?;
-    let current = items
-        .iter_mut()
-        .find(|it| ids_match(&it.id, id) && scope_project.is_none_or(|p| p == it.project))
-        .ok_or_else(|| format!("task '{id}' not found"))?;
-    if current.status.is_closed() {
-        return Err(format!(
-            "task '{}' is already {}",
-            current.id,
-            current.status.as_str()
-        ));
-    }
+    let LockedTask {
+        _lock,
+        mut items,
+        pos,
+        ..
+    } = edit.lock()?;
+    let current = &mut items[pos];
     let event = match (current.status, action) {
         (TaskStatus::Open, ProgressEvent::Start) => ProgressEvent::Start,
         (TaskStatus::InProgress, ProgressEvent::Release) => ProgressEvent::Release,
@@ -1116,13 +1487,13 @@ pub fn record_progress(
             current.status = TaskStatus::Open;
             current.owner = None;
         }
-        ProgressEvent::Progress => {}
+        ProgressEvent::Progress | ProgressEvent::Content => {}
     }
-    if event != ProgressEvent::Progress {
+    if !matches!(event, ProgressEvent::Progress | ProgressEvent::Content) {
         current.updated_at = Some(now_ts);
     }
     let task = current.clone();
-    if event != ProgressEvent::Progress {
+    if !matches!(event, ProgressEvent::Progress | ProgressEvent::Content) {
         save_tasks_unlocked(root, &items)?;
     }
     Ok(ProgressOutcome {
@@ -1133,16 +1504,67 @@ pub fn record_progress(
     })
 }
 
+/// Appends a `content` revision event (full replacement or context-matched patch) under the task lock.
+/// Preserves the original body in TASKS.md and all prior entries in progress/<id>.md.
+pub fn update_task_content(
+    edit: TaskEdit<'_>,
+    owner: Option<&str>,
+    input: String,
+    anchor: Option<CodeAnchor>,
+    mode: ContentUpdateMode,
+) -> Result<ProgressOutcome, String> {
+    let root = edit.root;
+    if input.contains(PROGRESS_MARK) || input.contains('\0') {
+        return Err("invalid content update: contains NUL or reserved entry marker".to_string());
+    }
+
+    let LockedTask {
+        _lock, items, pos, ..
+    } = edit.lock()?;
+    let current = &items[pos];
+    let new_content = match mode {
+        ContentUpdateMode::Replace => normalize_optional_text(Some(input))
+            .ok_or_else(|| "content cannot be empty".to_string())?,
+        ContentUpdateMode::Patch => {
+            let progress = load_progress(root, &current.id)?;
+            let existing = render_current_content(current, &progress);
+            let patched = apply_content_patch(&existing, &input)?;
+            normalize_optional_text(Some(patched))
+                .ok_or_else(|| "patched content cannot be empty".to_string())?
+        }
+    };
+    if new_content.contains(PROGRESS_MARK) || new_content.contains('\0') {
+        return Err("invalid content update: contains NUL or reserved entry marker".to_string());
+    }
+
+    let sanitized_owner = owner.map(sanitize_owner);
+    let now_ts = now_rfc3339_utc();
+    let entry = ProgressEntry {
+        at: now_ts,
+        event: ProgressEvent::Content,
+        by: sanitized_owner,
+        anchor,
+        note: Some(new_content),
+    };
+    append_progress_entry(root, &current.id, &entry)?;
+
+    Ok(ProgressOutcome {
+        task: current.clone(),
+        entry: Some(entry),
+        previous_update_at: None,
+        started: false,
+    })
+}
+
 /// Close and dispatch in one index write. AskBack sends a question to the direct
 /// sender. Other resolutions send results to subscribers.
 pub fn close_task(
-    root: &Path,
-    id: &str,
+    edit: TaskEdit<'_>,
     resolution: CloseResolution,
     result: Option<String>,
     result_attachments: Vec<AttachmentRef>,
-    scope_project: Option<&str>,
 ) -> Result<CloseTaskOutcome, String> {
+    let root = edit.root;
     let cleaned_result = normalize_optional_text(result);
     if let Some(ref text) = cleaned_result {
         if text.len() > TASK_TEXT_SOFT_LIMIT_BYTES {
@@ -1153,24 +1575,12 @@ pub fn close_task(
             );
         }
     }
-    let _lock = TaskLock::acquire(root)?;
-    let mut items = load_tasks(root)?;
-    let pos = items
-        .iter()
-        .position(|it| ids_match(&it.id, id))
-        .ok_or_else(|| format!("task '{id}' not found"))?;
-    if let Some(proj) = scope_project {
-        if items[pos].project != proj {
-            return Err(format!("task '{id}' not found"));
-        }
-    }
-
-    if items[pos].status.is_closed() {
-        return Err(format!(
-            "task '{id}' is already {}",
-            items[pos].status.as_str()
-        ));
-    }
+    let LockedTask {
+        _lock,
+        mut items,
+        pos,
+        projects,
+    } = edit.lock()?;
     // A clarification goes only to the direct sender, even with multiple result subscribers.
     let recipients = if resolution == CloseResolution::AskBack {
         if items[pos].kind == TaskKind::Response {
@@ -1182,7 +1592,7 @@ pub fn close_task(
         let sender = items[pos]
             .from
             .as_ref()
-            .filter(|alias| **alias != items[pos].project)
+            .filter(|id| **id != items[pos].project)
             .ok_or(NO_EXTERNAL_REQUESTER)?;
         check_stored_attachments(root, &items[pos].attachments)?;
         vec![sender.clone()]
@@ -1190,7 +1600,7 @@ pub fn close_task(
         items[pos].reply_to.clone()
     };
     if !recipients.is_empty() {
-        require_registered(root, &recipients)?;
+        projects.require_all(&recipients)?;
     }
     check_stored_attachments(root, &result_attachments)?;
     let now_ts = now_rfc3339_utc();
@@ -1300,7 +1710,8 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     };
 
     let _lock = TaskLock::acquire(root)?;
-    let mut items = load_tasks(root)?;
+    let projects = ProjectIndex::load(root)?;
+    let mut items = load_tasks_with_index(root, &projects)?;
     let pos = items
         .iter()
         .position(|it| ids_match(&it.id, &params.id))
@@ -1329,7 +1740,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         && params.extra_reply_to.is_empty()
     {
         return Err(format!(
-            "task '{source_id}' is already in project '{source_project}'"
+            "task '{source_id}' is already in the target project"
         ));
     }
     let mut merged_reply_to = if params.inherit_reply {
@@ -1344,10 +1755,7 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
         }
     }
 
-    require_registered(
-        root,
-        targets.iter().chain(&merged_reply_to).chain(&params.from),
-    )?;
+    projects.require_all(targets.iter().chain(&merged_reply_to).chain(&params.from))?;
     let now_ts = now_rfc3339_utc();
     let src = items[pos].clone();
     let inherited_thread = src.effective_thread().to_string();
@@ -1391,10 +1799,10 @@ pub fn forward_task(root: &Path, params: ForwardTaskParams) -> Result<ForwardTas
     })
 }
 
-pub fn counts_by_project(items: &[TaskItem]) -> BTreeMap<String, TaskCounts> {
-    let mut map: BTreeMap<String, TaskCounts> = BTreeMap::new();
+pub fn counts_by_project(items: &[TaskItem]) -> BTreeMap<&str, TaskCounts> {
+    let mut map: BTreeMap<&str, TaskCounts> = BTreeMap::new();
     for item in items {
-        let entry = map.entry(item.project.clone()).or_default();
+        let entry = map.entry(item.project.as_str()).or_default();
         match item.status {
             TaskStatus::Open => entry.open += 1,
             TaskStatus::InProgress => entry.in_progress += 1,
@@ -1638,6 +2046,7 @@ mod tests {
         let entries: Vec<_> = names
             .iter()
             .map(|name| crate::registry::ProjectEntry {
+                previous_names: vec![],
                 name: name.to_string(),
                 path: root.join(name),
                 explicit_dir: true,
@@ -1670,12 +2079,91 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn large_index_read_once_per_command() {
+        let root = env::temp_dir().join(format!("gtd_single_read_{}", std::process::id()));
+        register(&root, &["sample"]);
+        fs::write(
+            root.join("config.toml"),
+            "[policy]\nrestrict_non_tty = false\n",
+        )
+        .unwrap();
+        let proof = root.join("proof.txt");
+        fs::write(&proof, "done").unwrap();
+        let mut index = String::from(HEADER);
+        for i in 0..10_000 {
+            let mark = if i < 9990 { 'x' } else { ' ' };
+            index.push_str(&format!("- [{mark}] `{i:06x}` `2026-12-30` `@sample` item {i}\n  kind: `request`\n  body: |\n    example\n\n"));
+        }
+        fs::write(tasks_path(&root), index).unwrap();
+        let once = |args: &[&str]| {
+            let mut command = vec![
+                "--root".into(),
+                root.to_string_lossy().into_owned(),
+                "--json".into(),
+            ];
+            command.extend(args.iter().map(|arg| arg.to_string()));
+            INDEX_READS.set(0);
+            crate::run(command).unwrap();
+            assert_eq!(INDEX_READS.get(), 1, "{args:?}");
+        };
+        let id = "00270f"; // Last of 10,000 tasks.
+        once(&["repos"]);
+        once(&["-A", "tasks", "--limit", "2", "--offset", "5"]);
+        once(&["-A", "show", id, "--content"]);
+        once(&["-A", "update", id, "--start"]);
+        once(&["-A", "update", id, "note"]);
+        once(&["-A", "update", id, "--content", "old"]);
+        once(&["-A", "update", id, "--patch", "@@\n-old\n+new"]);
+        once(&["-A", "close", id, "--attach", proof.to_str().unwrap()]);
+        let tasks = load_tasks(&root).unwrap();
+        assert_eq!(tasks.len(), 10_000);
+        assert_eq!(tasks.last().unwrap().status, TaskStatus::Done);
+        assert_eq!(tasks.last().unwrap().result_attachments.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_replacement_invalidates_preflight_even_at_same_size() {
+        let root = env::temp_dir().join(format!("gtd_preflight_{}", std::process::id()));
+        register(&root, &["sample"]);
+        let projects = ProjectIndex::load(&root).unwrap();
+        let path = tasks_path(&root);
+        let old = "- [ ] `abc123` `2026-01-01` `@sample` original\n";
+        crate::atomic_write(&path, old).unwrap();
+        let mut edit = TaskEdit::new(&root, "abc123", Some("sample"));
+        edit.preflight(&projects).unwrap();
+        crate::atomic_write(&path, &old.replace("[ ]", "[x]")).unwrap();
+        INDEX_READS.set(0);
+        let error = close_task(edit, CloseResolution::Done, None, vec![]).unwrap_err();
+        assert!(error.contains("already done"));
+        assert_eq!(INDEX_READS.get(), 1);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            old.replace("[ ]", "[x]")
+        );
+
+        crate::atomic_write(&path, old).unwrap();
+        let mut edit = TaskEdit::new(&root, "abc123", Some("sample"));
+        edit.preflight(&projects).unwrap();
+        let extra = old.replace("abc123", "def456");
+        crate::atomic_write(&path, &format!("{extra}{old}")).unwrap();
+        record_progress(edit, Some("owner"), None, None, ProgressEvent::Start).unwrap();
+        let items = load_tasks(&root).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].status, TaskStatus::Open);
+        assert_eq!(items[1].status, TaskStatus::InProgress);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn test_task_lifecycle_and_atomic_claim() {
         let dir = env::temp_dir().join(format!("gtd_task_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
         register(&dir, &["sam", "notes", "host"]);
+
         let t1 = add_task(
             &dir,
             AddTaskParams {
@@ -1771,13 +2259,11 @@ mod tests {
             dirty: Some(false),
         };
         let p1 = record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             Some("codex"),
             Some("start auth refactor".into()),
             Some(anchor1.clone()),
             ProgressEvent::Start,
-            Some("sam"),
         )
         .unwrap();
         assert_eq!(p1.task.status, TaskStatus::InProgress);
@@ -1787,26 +2273,22 @@ mod tests {
         assert_eq!(p1.entry.as_ref().unwrap().anchor, Some(anchor1.clone()));
         // Cross-project progress is rejected
         assert!(record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("other")),
             Some("codex"),
             None,
             None,
             ProgressEvent::Start,
-            Some("other")
         )
         .is_err());
 
         // Second progress entry on in_progress task appends to progress/<id>.md without rewriting TASKS.md
         let tasks_before = fs::read_to_string(tasks_path(&dir)).unwrap();
         let p2 = record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             Some("codex"),
             Some("migrated middleware\nleft unit tests".into()),
             None,
             ProgressEvent::Progress,
-            Some("sam"),
         )
         .unwrap();
         assert!(!p2.started);
@@ -1814,13 +2296,11 @@ mod tests {
 
         // Release transitions in_progress -> open AND preserves progress/<id>.md by appending release entry
         let r1 = record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             Some("codex"),
             Some("pausing for hotfix".into()),
             None,
             ProgressEvent::Release,
-            Some("sam"),
         )
         .unwrap();
         assert_eq!(r1.task.status, TaskStatus::Open);
@@ -1847,25 +2327,21 @@ mod tests {
         assert_eq!(stored_att.name, "preview.png");
 
         let p3 = record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             Some("codex"),
             None,
             None,
             ProgressEvent::Start,
-            Some("sam"),
         )
         .unwrap();
         assert!(p3.started);
         assert_eq!(p3.task.status, TaskStatus::InProgress);
 
         let outcome = close_task(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             CloseResolution::Done,
             Some("exported staticIcon(id:)".into()),
             vec![stored_att],
-            Some("sam"),
         )
         .unwrap();
         assert_eq!(outcome.task.status, TaskStatus::Done);
@@ -1893,31 +2369,28 @@ mod tests {
 
         // Closed task rejects new progress
         assert!(record_progress(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             Some("codex"),
             None,
             None,
             ProgressEvent::Start,
-            Some("sam")
         )
         .is_err());
 
         // Closing an already-closed task does not duplicate the auto-reply
         let before = load_tasks(&dir).unwrap().len();
         assert!(close_task(
-            &dir,
-            &t1.id,
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
             CloseResolution::Done,
             None,
             Vec::new(),
-            Some("sam")
         )
         .is_err());
         assert_eq!(load_tasks(&dir).unwrap().len(), before);
 
         // Counts only include open & in_progress
-        let counts = counts_by_project(&load_tasks(&dir).unwrap());
+        let tasks = load_tasks(&dir).unwrap();
+        let counts = counts_by_project(&tasks);
         assert_eq!(
             counts.get("sam"),
             Some(&TaskCounts {
@@ -1949,6 +2422,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         register(&dir, &["a", "b", "c", "d", "hq", "web", "ios"]);
+
         let att_src = dir.join("spec.txt");
         fs::create_dir_all(&dir).unwrap();
         fs::write(&att_src, b"openapi-spec-content").unwrap();
@@ -1971,13 +2445,11 @@ mod tests {
         .unwrap();
 
         record_progress(
-            &dir,
-            &t.id,
+            TaskEdit::new(&dir, &t.id, Some("b")),
             Some("worker-b"),
             Some("checking".into()),
             None,
             ProgressEvent::Start,
-            Some("b"),
         )
         .unwrap();
 
@@ -2031,12 +2503,10 @@ mod tests {
 
         // D closes as blocked -> notifies BOTH a and hq with [blocked @d#...] and inherits thread_id
         let closed = close_task(
-            &dir,
-            &fwd2.tasks[0].id,
+            TaskEdit::new(&dir, &fwd2.tasks[0].id, Some("d")),
             CloseResolution::Blocked,
             Some("missing webhook secret spec".into()),
             vec![att.clone()],
-            Some("d"),
         )
         .unwrap();
         assert_eq!(closed.task.status, TaskStatus::Blocked);
@@ -2114,12 +2584,10 @@ mod tests {
 
         // 4. Reject resolution emits [rejected @web#...] with [~] marker and inherits thread_id
         let rej = close_task(
-            &dir,
-            &fanout.tasks[0].id,
+            TaskEdit::new(&dir, &fanout.tasks[0].id, Some("web")),
             CloseResolution::Rejected,
             Some("out of scope for web".into()),
             Vec::new(),
-            Some("web"),
         )
         .unwrap();
         assert_eq!(rej.task.status, TaskStatus::Rejected);

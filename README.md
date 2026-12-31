@@ -95,6 +95,8 @@ gtd repos
 gtd ask -p notes "Review the draft" --reply
 ```
 
+Use `gtd repos --rename notes drafts` to change an alias. GTD updates task ownership, sender and reply addresses, and coordinator grants. Task text stays unchanged. Old aliases remain reserved until removal. After an interruption, the next workspace command finishes the rename automatically. Agents need explicit user authorization to rename projects or change coordinator access. If you used the experimental repo ID format, start with a fresh `GTD_ROOT`.
+
 Every task belongs to a registered project. Check aliases with `gtd repos`. If any destination or reply recipient is unregistered, the entire dispatch fails. A reply creates a task in the requesting project on close. Use `gtd forward --help` for forwarding. Non-interactive workers can send work outward. Task details and updates stay local to the receiving project.
 
 Registration follows symlinks to their real paths. If a saved root becomes a link elsewhere, restore the original directory. Missing projects stay registered until explicitly removed.
@@ -137,6 +139,8 @@ Each destination gets a new ID and the original request and input attachments. Y
 ### Remove a project
 
 In an interactive terminal, `gtd remove notes` unregisters one alias without touching the project directory. Tasks (including closed ones) and return or reply routes block removal by default. Use `gtd remove notes --with-tasks` to delete those tasks, progress logs and unshared attachments, and clear return and reply routes to that alias. Other projects keep their tasks. A later command in a Git checkout can register it again.
+
+Full users and coordinators can preview unreferenced files across the workspace with `gtd remove --orphan-attachments --dry-run`. With explicit user authorization, omit `--dry-run` to remove them. The command preserves all input and result attachments referenced by active or closed tasks.
 
 ## Troubleshooting `gtd init`
 

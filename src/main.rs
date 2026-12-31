@@ -4,6 +4,7 @@ mod hash;
 mod help;
 mod json;
 mod registry;
+mod rename;
 mod task;
 mod time;
 use std::env;
@@ -57,16 +58,16 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 }
 
 use crate::config::{write_default_config_if_missing, Config};
-use crate::git_ro::{capture_anchor, detect_git_worktree, eval_anchor, format_anchor_desc};
+use crate::git_ro::{capture_anchor, detect_git_worktree, format_anchor_desc, AnchorCache};
 use crate::json::JsonValue;
 use crate::registry::{
-    load_registry, registry_path, require_registered, save_registry, validate_project_name,
-    ProjectEntry,
+    load_registry, registry_path, save_registry, validate_project_name, ProjectEntry, ProjectIndex,
 };
 use crate::task::{
     add_task, close_task, counts_by_project, export_task_attachments, forward_task, get_task,
-    load_progress, load_tasks, record_progress, store_attachment, AddTaskParams, CloseResolution,
-    ForwardTaskParams, ProgressEvent, TaskStatus,
+    load_progress, project_current_view, record_progress, render_current_content, store_attachment,
+    update_task_content, AddTaskParams, CloseResolution, ContentUpdateMode, ForwardTaskParams,
+    ProgressEvent, TaskEdit, TaskStatus,
 };
 use crate::time::{format_duration_short, now_unix_secs, parse_rfc3339_utc};
 
@@ -94,6 +95,8 @@ fn classify_error_code(msg: &str) -> &'static str {
         || msg.contains("is already blocked")
     {
         "already_closed"
+    } else if msg.contains("was renamed to") {
+        "project_renamed"
     } else if msg.contains("not found") || msg.contains("is not registered") {
         "not_found"
     } else if msg.contains("timed out waiting for task lock")
@@ -185,9 +188,7 @@ fn detect_access_mode(cfg: &Config, root: &Path) -> AccessMode {
     if !cfg.policy.admin_repos.is_empty() {
         if let Ok(cwd) = env::current_dir() {
             if let Ok(Some(entry)) = project_for_dir(root, &cwd, false) {
-                if cfg.policy.admin_repos.contains(&entry.name)
-                    && find_project(root, &entry.name).is_ok_and(|e| e.path == entry.path)
-                {
+                if cfg.policy.admin_repos.contains(&entry.name) && !entry.redirected() {
                     return AccessMode::AdminNonTty;
                 }
             }
@@ -229,6 +230,12 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         i += 1;
     }
 
+    let renaming = positional.first().is_some_and(|s| s == "repos")
+        && positional.get(1).is_some_and(|s| s == "--rename");
+    // Exclude commands staging attachments before they acquire the task lock.
+    let cleaning = positional.first().is_some_and(|s| s == "remove")
+        && positional.iter().any(|s| s == "--orphan-attachments");
+    let _workspace = rename::enter(&opts.root, renaming || cleaning)?;
     let explicit_help = positional.first().is_some_and(|s| s == "help");
     if show_help || explicit_help {
         let cfg = Config::load(&opts.root).unwrap_or_default();
@@ -255,7 +262,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     }
 
     match positional[0].as_str() {
-        "repos" => cmd_repos(&opts, &positional[1..]),
+        "repos" => cmd_repos(&opts, &cfg, &positional[1..], mode),
         "remove" => cmd_remove(&opts, &positional[1..], mode),
         "ask" => cmd_ask(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
@@ -274,7 +281,7 @@ fn ensure_workspace_initialized(root: &Path) -> Result<(), String> {
     if !gitignore_path.exists() {
         fs::write(
             &gitignore_path,
-            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\nattachments/\n",
+            ".DS_Store\n.tasks.lock\n.tasks.tmp.*\nrename.pending\n.rename.pending.tmp.*\nattachments/\n",
         )
         .map_err(|e| format!("failed to write {}: {e}", gitignore_path.display()))?;
     }
@@ -412,11 +419,13 @@ fn cmd_init(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
 
     if entries.iter().any(|e| e.name == name) {
         return Err(format!(
-            "repo name '{name}' is already registered for another repo; pass --name <alias> (e.g. `gtd init --name <alias>`)"
+            "repo name '{name}' is already registered for another repo; choose a different alias"
         ));
     }
 
+    registry::check_previous_name(&entries, &name)?;
     entries.push(ProjectEntry {
+        previous_names: vec![],
         name: name.clone(),
         path: main_repo_root,
         explicit_dir,
@@ -514,6 +523,9 @@ fn project_for_dir(
         return Ok(Some(existing.clone()));
     }
 
+    if !register {
+        return Ok(None);
+    }
     let raw_name = wt
         .main_repo_root
         .file_name()
@@ -528,19 +540,18 @@ fn project_for_dir(
     validate_project_name(&sanitized)?;
     if entries.iter().any(|e| e.name == sanitized) {
         return Err(format!(
-            "auto-register conflict: repo name '{sanitized}' is already registered; run `gtd init --name <alias>` to set a unique alias"
+            "auto-register conflict: repo name '{sanitized}' is already registered; choose a different alias"
         ));
     }
 
+    registry::check_previous_name(&entries, &sanitized)?;
     let entry = ProjectEntry {
+        previous_names: vec![],
         name: sanitized,
         path: wt.main_repo_root,
         explicit_dir: false,
         tags: Vec::new(),
     };
-    if !register {
-        return Ok(Some(entry));
-    }
     // Another process may have registered a project during Git discovery.
     let _lock = task::TaskLock::acquire(root)?;
     entries = load_registry(root)?;
@@ -559,12 +570,6 @@ fn project_for_dir(
 fn try_resolve_project_from_cwd(root: &Path) -> Result<Option<ProjectEntry>, String> {
     let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
     ensure_project_for_dir(root, &cwd)
-}
-
-fn resolve_project_from_cwd(root: &Path) -> Result<ProjectEntry, String> {
-    try_resolve_project_from_cwd(root)?.ok_or_else(|| {
-        "outside a Git repository or registered directory; specify <project> explicitly".to_string()
-    })
 }
 
 impl ProjectEntry {
@@ -593,25 +598,90 @@ impl ProjectEntry {
     }
 }
 
-fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
-    if !args.is_empty() {
-        return Err(format!("unexpected argument '{}'", args[0]));
+fn rename_repo(opts: &GlobalOpts, old: &str, new: &str) -> Result<(), String> {
+    rename::apply(&opts.root, old, new)?;
+    if opts.json {
+        println!(
+            "{}",
+            JsonValue::obj(vec![
+                ("old_name", JsonValue::Str(old.into())),
+                ("name", JsonValue::Str(new.into())),
+                ("changed", JsonValue::Bool(old != new)),
+            ])
+            .to_pretty_string()
+        );
+    } else {
+        println!("Project `{old}` is now registered as `{new}`.");
     }
-    let entries = load_registry(&opts.root)?;
-    let task_items = load_tasks(&opts.root)?;
+    Ok(())
+}
+
+fn cmd_repos(
+    opts: &GlobalOpts,
+    cfg: &Config,
+    args: &[String],
+    mode: AccessMode,
+) -> Result<(), String> {
+    if !args.is_empty() {
+        if let [flag, old, new] = args {
+            if flag == "--rename" {
+                return rename_repo(opts, old, new);
+            }
+        }
+        let [flag, name] = args else {
+            return Err(help::usage_error(mode, "repos"));
+        };
+        let grant = match flag.as_str() {
+            "--grant-admin" => true,
+            "--revoke-admin" => false,
+            _ => return Err(format!("unexpected argument '{flag}'")),
+        };
+        let _lock = task::TaskLock::acquire(&opts.root)?;
+        let entries = load_registry(&opts.root)?;
+        registry::check_previous_name(&entries, name)?;
+        let entry = entries
+            .iter()
+            .find(|p| p.name == *name)
+            .ok_or_else(|| format!("project '{name}' is not registered"))?;
+        if grant && entry.redirected() {
+            return Err(format!(
+                "registered root for '{name}' was redirected by a symlink"
+            ));
+        }
+        let changed = config::set_admin(&opts.root, &entry.name, grant)?;
+        if opts.json {
+            let result = JsonValue::obj(vec![
+                ("name", JsonValue::Str(name.clone())),
+                ("admin", JsonValue::Bool(grant)),
+                ("changed", JsonValue::Bool(changed)),
+            ]);
+            println!("{}", result.to_pretty_string());
+        } else {
+            let state = if grant { "enabled" } else { "disabled" };
+            println!("Coordinator access for '{name}' is {state}.");
+        }
+        return Ok(());
+    }
+    let projects = ProjectIndex::load(&opts.root)?;
+    let entries = projects.entries();
+    let task_items = task::load_tasks_with_index(&opts.root, &projects)?;
     let task_counts = counts_by_project(&task_items);
 
     let mut rows = Vec::with_capacity(entries.len());
     for entry in entries {
         let valid = entry.valid();
-        let counts = task_counts.get(&entry.name).copied().unwrap_or_default();
-        rows.push((entry, valid, counts));
+        let admin = cfg.policy.admin_repos.contains(&entry.name);
+        let counts = task_counts
+            .get(entry.name.as_str())
+            .copied()
+            .unwrap_or_default();
+        rows.push((entry, valid, admin, counts));
     }
 
     if opts.json {
         let arr = JsonValue::Array(
             rows.iter()
-                .map(|(entry, valid, counts)| {
+                .map(|(entry, valid, admin, counts)| {
                     JsonValue::obj(vec![
                         ("name", JsonValue::Str(entry.name.clone())),
                         (
@@ -625,6 +695,7 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
                             ),
                         ),
                         ("valid", JsonValue::Bool(*valid)),
+                        ("admin", JsonValue::Bool(*admin)),
                         ("open_tasks", JsonValue::Uint(counts.open as u64)),
                         (
                             "in_progress_tasks",
@@ -638,14 +709,15 @@ fn cmd_repos(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     } else if rows.is_empty() {
         println!("No repos registered. Run `gtd init` inside a repo.");
     } else {
-        for (entry, valid, counts) in &rows {
+        for (entry, valid, admin, counts) in &rows {
             let tasks_part = if counts.open > 0 || counts.in_progress > 0 {
                 format!(", {} open, {} in progress", counts.open, counts.in_progress)
             } else {
                 String::new()
             };
             let status = if *valid { "valid" } else { "missing" };
-            println!("- `{}` (`{status}`{tasks_part})", entry.name);
+            let marker = if *admin { " [admin]" } else { "" };
+            println!("- `{}`{marker} (`{status}`{tasks_part})", entry.name);
         }
     }
     Ok(())
@@ -655,19 +727,46 @@ fn cmd_remove(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
     if mode == AccessMode::Worker {
         return Err("'remove' is disabled in worker mode".into());
     }
-    let usage = "usage: gtd remove <project> [--with-tasks]";
+    let usage =
+        "usage: gtd remove <project> [--with-tasks] | gtd remove --orphan-attachments [--dry-run]";
+    if opts.all || opts.all_projects {
+        return Err(usage.into());
+    }
+    if args.iter().any(|arg| arg == "--orphan-attachments") {
+        let dry_run = match args {
+            [_] => false,
+            [a, b] if a == "--dry-run" || b == "--dry-run" => true,
+            _ => return Err(usage.into()),
+        };
+        let (count, bytes) = task::orphan_attachments(&opts.root, dry_run)?;
+        if opts.json {
+            println!(
+                "{}",
+                JsonValue::obj(vec![
+                    ("dry_run", JsonValue::Bool(dry_run)),
+                    ("orphan_attachments", JsonValue::Uint(count)),
+                    ("bytes", JsonValue::Uint(bytes)),
+                ])
+                .to_pretty_string()
+            );
+        } else {
+            let action = if dry_run { "Would remove" } else { "Removed" };
+            println!("{action} {count} unreferenced attachment(s) ({bytes} bytes).");
+        }
+        return Ok(());
+    }
     let (name, with_tasks) = match args {
         [name] => (name, false),
         [name, flag] if flag == "--with-tasks" => (name, true),
         [flag, name] if flag == "--with-tasks" => (name, true),
         _ => return Err(usage.into()),
     };
-    if name.starts_with('-') || opts.all || opts.all_projects {
+    if name.starts_with('-') {
         return Err(usage.into());
     }
     validate_project_name(name)?;
     if with_tasks && mode == AccessMode::AdminNonTty {
-        enforce_restricted_repo_target(&opts.root, Some(name), "remove --with-tasks")?;
+        enforce_restricted_repo_target(&opts.root, name, "remove --with-tasks")?;
     }
     let removed = task::remove_project(&opts.root, name, with_tasks)?;
     if opts.json {
@@ -725,12 +824,10 @@ fn cmd_ask(
         }
         let scope = resolve_task_scope(opts, mode, "ask")?;
         let outcome = close_task(
-            &opts.root,
-            id,
+            TaskEdit::new(&opts.root, id, scope.as_deref()),
             CloseResolution::AskBack,
             Some(question.join(" ")),
             Vec::new(),
-            scope.as_deref(),
         )?;
         if opts.json {
             println!(
@@ -819,16 +916,15 @@ fn cmd_ask(
         return Err("cannot combine --body with --stdin".to_string());
     }
     if title_parts.is_empty() {
-        return Err(
-            "usage: gtd ask [-p <repo>] <title...> [--body <text>|--stdin] [--attach <file>]... [--reply] [--reply-to <repo>]... (title max 256 chars)"
-                .to_string(),
-        );
+        return Err(help::usage_error(mode, "ask"));
     }
 
     let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
     let cwd_entry = ensure_project_for_dir(&opts.root, &cwd)?;
 
+    let projects = ProjectIndex::load(&opts.root)?;
     let project = if let Some(p) = explicit_project {
+        projects.require(&p)?;
         p
     } else if let Some(entry) = &cwd_entry {
         entry.name.clone()
@@ -845,20 +941,15 @@ fn cmd_ask(
         .and_then(|dir| git_ro::git_target_ro(&dir, &["rev-parse", "--short", "HEAD"]))
         .filter(|head| !head.is_empty());
 
+    projects.require_all(&reply_to_explicit)?;
     let mut reply_to = reply_to_explicit;
     if auto_reply {
         let Some(entry) = &cwd_entry else {
-            return Err(
-                "--reply requires a current project (or pass --reply-to <project>)".to_string(),
-            );
+            return Err("--reply requires a current project".into());
         };
         reply_to.push(entry.name.clone());
     }
 
-    // Fail before reading stdin or copying attachments. Recheck under the write lock.
-    if body_stdin || !attach_paths.is_empty() {
-        require_registered(&opts.root, std::iter::once(&project).chain(&reply_to))?;
-    }
     if body_stdin {
         body = Some(read_stdin_text()?);
     }
@@ -941,25 +1032,16 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         idx += 1;
     }
 
-    let Some(id) = id else {
-        return Err(
-            "usage: gtd forward <id> <repo>... [--no-inherit-reply] [--reply] [--reply-to <repo>]... [--title <text>]"
-                .to_string(),
-        );
-    };
-    if targets.is_empty() {
-        return Err(
-            "usage: gtd forward <id> <repo>... [--no-inherit-reply] [--reply] [--reply-to <repo>]... [--title <text>]"
-                .to_string(),
-        );
-    }
+    let id = id
+        .filter(|_| !targets.is_empty())
+        .ok_or_else(|| help::usage_error(mode, "forward"))?;
 
     let cwd_entry = try_resolve_project_from_cwd(&opts.root)?;
+    let projects = ProjectIndex::load(&opts.root)?;
+    projects.require_all(targets.iter().chain(&extra_reply_to))?;
     if auto_reply {
         let Some(entry) = &cwd_entry else {
-            return Err(
-                "--reply requires a current project (or pass --reply-to <project>)".to_string(),
-            );
+            return Err("--reply requires a current project".into());
         };
         extra_reply_to.push(entry.name.clone());
     }
@@ -979,10 +1061,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
             let entry = cwd_entry.ok_or("cannot access repo outside the coordinator project")?;
             // An incoming blind copy would become readable with local show.
             // Scope the source under the same lock that creates the copy.
-            targets
-                .iter()
-                .any(|t| t.trim() == entry.name)
-                .then_some(entry.name)
+            targets.contains(&entry.name).then_some(entry.name)
         }
         AccessMode::Full => None,
     };
@@ -1063,9 +1142,11 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     let mut id: Option<String> = None;
     let mut do_export = false;
     let mut export_dir: Option<PathBuf> = None;
+    let mut content_only = false;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--content" => content_only = true,
             "--export" => {
                 do_export = true;
                 if let Some(next) = args.get(idx + 1) {
@@ -1080,12 +1161,37 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
         }
         idx += 1;
     }
-    let id = id.ok_or_else(|| "usage: gtd show <id> [--export [dir]]".to_string())?;
+    let show_all = opts.all;
+    if content_only && show_all {
+        return Err("cannot combine --content with --all".to_string());
+    }
+    if content_only && do_export {
+        return Err("cannot combine --content with --export".to_string());
+    }
+    let id =
+        id.ok_or_else(|| "usage: gtd show <id> [--content|--all] [--export [dir]]".to_string())?;
     let scope = resolve_task_scope(opts, mode, "show")?;
     let item = get_task(&opts.root, &id, scope.as_deref())?;
     let progress = load_progress(&opts.root, &item.id)?;
-    let repo_dir = repo_dir_for_project(&opts.root, &item.project);
+    let view = project_current_view(&item, &progress);
+    let current_content = render_current_content(&item, &progress);
 
+    if content_only {
+        if opts.json {
+            let obj = JsonValue::obj(vec![
+                ("id", JsonValue::Str(item.id.clone())),
+                ("revised", JsonValue::Bool(view.revised)),
+                ("content", JsonValue::Str(current_content)),
+            ]);
+            println!("{}", obj.to_pretty_string());
+        } else if !current_content.is_empty() {
+            println!("{current_content}");
+        }
+        return Ok(());
+    }
+
+    let projects = ProjectIndex::load(&opts.root)?;
+    let repo_dir = repo_dir_for_project(&opts.root, &projects, &item.project);
     let exported = if do_export {
         let dest =
             export_dir.unwrap_or_else(|| env::temp_dir().join(format!("gtd-export-{}", item.id)));
@@ -1094,20 +1200,31 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
         Vec::new()
     };
 
+    let visible_progress = if show_all {
+        &progress[..]
+    } else {
+        view.tail_progress
+    };
+    let mut anchors = AnchorCache::new(repo_dir.as_deref());
     let show_thread = mode != AccessMode::Worker;
     if opts.json {
         let mut obj = item.to_json(show_thread);
-        let progress_json: Vec<JsonValue> = progress
+        let progress_json: Vec<JsonValue> = visible_progress
             .iter()
             .map(|e| {
-                let s = e
-                    .anchor
-                    .as_ref()
-                    .map(|a| eval_anchor(repo_dir.as_deref(), a));
-                e.to_json(s.as_ref())
+                let s = e.anchor.as_ref().map(|a| anchors.evaluate(a));
+                e.to_json(s)
             })
             .collect();
         if let JsonValue::Object(ref mut fields) = obj {
+            fields.push((
+                "content".to_string(),
+                JsonValue::Str(current_content.clone()),
+            ));
+            fields.push(("revised".to_string(), JsonValue::Bool(view.revised)));
+            if show_all {
+                fields.push(("all".to_string(), JsonValue::Bool(true)));
+            }
             fields.push(("progress".to_string(), JsonValue::Array(progress_json)));
             if do_export {
                 fields.push((
@@ -1137,7 +1254,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     }
     if show_thread {
         if let Some(sender) = &item.from {
-            println!("From: `@{sender}`");
+            println!("From: `@{}`", sender);
         }
     }
     println!("Kind: {}", item.kind.as_str());
@@ -1145,17 +1262,24 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     if let Some(owner) = &item.owner {
         println!("By: `{owner}`");
     }
-    if let Some(body) = &item.body {
-        println!("\nBody:\n{body}");
+    if show_all {
+        if let Some(body) = &item.body {
+            println!("\nBody:\n{body}");
+        }
+    } else if let Some(base) = view.base_content {
+        if view.revised {
+            println!("\nContent (revised; use --all for history):\n{base}");
+        } else {
+            println!("\nBody:\n{base}");
+        }
     }
-    if !progress.is_empty() {
+    if !visible_progress.is_empty() {
         println!("\nProgress:");
-        for e in &progress {
+        for e in visible_progress {
             let tag = e.heading_meta();
             println!("- `{}`{tag}", e.at);
             if let Some(ref a) = e.anchor {
-                let s = eval_anchor(repo_dir.as_deref(), a);
-                println!("  anchor: {}", format_anchor_desc(a, &s));
+                println!("  anchor: {}", format_anchor_desc(a, anchors.evaluate(a)));
             }
             if let Some(ref note) = e.note {
                 for line in note.lines() {
@@ -1192,17 +1316,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     Ok(())
 }
 
-fn enforce_restricted_repo_target(
-    root: &Path,
-    requested: Option<&str>,
-    cmd_name: &str,
-) -> Result<(), String> {
-    let Some(req) = requested else {
-        return Ok(());
-    };
-    if req == "." {
-        return Ok(());
-    }
+fn enforce_restricted_repo_target(root: &Path, req: &str, cmd_name: &str) -> Result<(), String> {
     let cwd_repo = try_resolve_project_from_cwd(root)?.ok_or_else(|| {
         format!(
             "cannot access repo '{req}' via '{cmd_name}' outside its workspace; delegate via 'gtd ask -p {req} ...' or copy via 'gtd forward <id> {req}'"
@@ -1280,60 +1394,64 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     if filter_proj.is_some() && opts.all_projects {
         return Err("cannot combine <project> with -A/--all-projects".to_string());
     }
-    if restricted {
-        enforce_restricted_repo_target(&opts.root, filter_proj.as_deref(), "tasks")?;
-    }
 
-    if sent {
-        filter_proj = Some(
-            try_resolve_project_from_cwd(&opts.root)?
-                .ok_or("--sent requires a current Git project or registered directory")?
-                .name,
-        );
-    } else if filter_proj.as_deref() == Some(".") {
-        filter_proj = Some(resolve_project_from_cwd(&opts.root)?.name);
-    } else if filter_proj.is_none() && !opts.all_projects {
-        let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
+    let cwd = if sent
+        || filter_proj.as_deref() == Some(".")
+        || (filter_proj.is_none() && !opts.all_projects)
+    {
+        Some(try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| if sent {
+            "--sent requires a current Git project or registered directory".to_string()
+        } else {
             "outside a Git repository or registered directory; pass <project> or -A/--all-projects".to_string()
-        })?;
-        filter_proj = Some(entry.name);
+        })?)
+    } else {
+        None
+    };
+    let projects = ProjectIndex::load(&opts.root)?;
+    let filter_proj = match (cwd, filter_proj) {
+        (Some(entry), _) => Some(entry.name),
+        (_, Some(alias)) => {
+            projects.require(&alias)?;
+            if restricted {
+                enforce_restricted_repo_target(&opts.root, &alias, "tasks")?;
+            }
+            Some(alias)
+        }
+        _ => None,
+    };
+    let items = task::load_tasks_with_index(&opts.root, &projects)?;
+    let filtered = items.into_iter().filter(|it| {
+        if let Some(p) = &filter_proj {
+            if sent {
+                if it.kind != task::TaskKind::Request
+                    || it.from.as_ref() != Some(p)
+                    || &it.project == p
+                {
+                    return false;
+                }
+            } else if &it.project != p {
+                return false;
+            }
+        }
+        if let Some(th) = &filter_thread {
+            if !it.effective_thread().eq_ignore_ascii_case(th) {
+                return false;
+            }
+        }
+        if open_only {
+            it.status == TaskStatus::Open
+        } else {
+            opts.all || !it.status.is_closed()
+        }
+    });
+    let mut total = 0;
+    let mut page = Vec::new();
+    for item in filtered {
+        if total >= offset && page.len() < limit.unwrap_or(usize::MAX) {
+            page.push(item);
+        }
+        total += 1;
     }
-
-    let items = load_tasks(&opts.root)?;
-    let filtered: Vec<_> = items
-        .into_iter()
-        .filter(|it| {
-            if let Some(p) = &filter_proj {
-                if sent {
-                    if it.kind != task::TaskKind::Request
-                        || it.from.as_ref() != Some(p)
-                        || &it.project == p
-                    {
-                        return false;
-                    }
-                } else if &it.project != p {
-                    return false;
-                }
-            }
-            if let Some(th) = &filter_thread {
-                if !it.effective_thread().eq_ignore_ascii_case(th) {
-                    return false;
-                }
-            }
-            if open_only {
-                it.status == TaskStatus::Open
-            } else {
-                opts.all || !it.status.is_closed()
-            }
-        })
-        .collect();
-
-    let total = filtered.len();
-    let page: Vec<_> = filtered
-        .into_iter()
-        .skip(offset)
-        .take(limit.unwrap_or(usize::MAX))
-        .collect();
 
     if opts.json {
         let arr = JsonValue::Array(
@@ -1397,7 +1515,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
             let mut extras = Vec::new();
             if show_thread {
                 if let Some(sender) = &it.from {
-                    extras.push(format!("from:@{sender}"));
+                    extras.push(format!("from:@{}", sender));
                 }
             }
             if show_thread && it.effective_thread() != it.id {
@@ -1444,7 +1562,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
     Ok(())
 }
 
-fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
+fn repo_dir_for_project(root: &Path, projects: &ProjectIndex, project: &str) -> Option<PathBuf> {
     if let Ok(Some(cwd_entry)) = try_resolve_project_from_cwd(root) {
         if cwd_entry.name == project {
             if let Ok(cwd) = env::current_dir() {
@@ -1452,8 +1570,9 @@ fn repo_dir_for_project(root: &Path, project: &str) -> Option<PathBuf> {
             }
         }
     }
-    find_project(root, project)
-        .ok()
+    projects
+        .get(project)
+        .filter(|e| !e.redirected())
         .and_then(|e| e.git_dir(&e.path))
 }
 
@@ -1463,6 +1582,7 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
     let mut use_stdin = false;
     let mut owner: Option<String> = None;
     let mut action = ProgressEvent::Progress;
+    let mut content_mode: Option<ContentUpdateMode> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -1475,6 +1595,16 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
                 );
             }
             "--stdin" => use_stdin = true,
+            "--content" | "--patch" => {
+                if content_mode.is_some() {
+                    return Err("specify only one of --content or --patch".into());
+                }
+                content_mode = Some(if args[idx] == "--content" {
+                    ContentUpdateMode::Replace
+                } else {
+                    ContentUpdateMode::Patch
+                });
+            }
             "--start" | "--release" => {
                 if action != ProgressEvent::Progress {
                     return Err("specify only one of --start or --release".into());
@@ -1492,9 +1622,10 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         idx += 1;
     }
 
-    let id = id.ok_or_else(|| {
-        "usage: gtd update <id> [note...|--stdin] [--by <label>] [--start|--release]".to_string()
-    })?;
+    let id = id.ok_or_else(|| help::usage_error(mode, "update"))?;
+    if content_mode.is_some() && action != ProgressEvent::Progress {
+        return Err("cannot combine --content or --patch with --start or --release".into());
+    }
     if use_stdin && !note_parts.is_empty() {
         return Err("cannot combine positional note with --stdin".to_string());
     }
@@ -1507,20 +1638,59 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
     };
 
     let scope = resolve_task_scope(opts, mode, "update")?;
-    let target_task = get_task(&opts.root, &id, scope.as_deref())?;
-    let repo_dir = repo_dir_for_project(&opts.root, &target_task.project);
+    let mut edit = TaskEdit::new(&opts.root, &id, scope.as_deref());
+    let projects = ProjectIndex::load(&opts.root)?;
+    let target_task = edit.preflight(&projects)?;
+    let repo_dir = repo_dir_for_project(&opts.root, &projects, &target_task.project);
     let anchor = repo_dir.as_deref().and_then(capture_anchor);
     let effective_owner = owner.unwrap_or_else(default_agent_owner);
 
-    let outcome = record_progress(
-        &opts.root,
-        &id,
-        Some(&effective_owner),
-        note,
-        anchor,
-        action,
-        scope.as_deref(),
-    )?;
+    if let Some(cmode) = content_mode {
+        let payload = note.ok_or_else(|| match cmode {
+            ContentUpdateMode::Replace => {
+                "missing content text. Pass text or --stdin (run `gtd show <id> --content` first)"
+                    .to_string()
+            }
+            ContentUpdateMode::Patch => {
+                "missing patch text. Pass unified diff or --stdin (run `gtd show <id> --content` first)"
+                    .to_string()
+            }
+        })?;
+        let outcome = update_task_content(edit, Some(&effective_owner), payload, anchor, cmode)?;
+        let show_thread = mode != AccessMode::Worker;
+        if opts.json {
+            let mut obj = outcome.task.to_json(show_thread);
+            if let JsonValue::Object(ref mut fields) = obj {
+                fields.push(("started".to_string(), JsonValue::Bool(false)));
+                fields.push(("already_in_state".into(), JsonValue::Bool(false)));
+                fields.push((
+                    "content".to_string(),
+                    JsonValue::opt_str(outcome.entry.as_ref().and_then(|e| e.note.as_deref())),
+                ));
+                fields.push((
+                    "entry".to_string(),
+                    outcome
+                        .entry
+                        .as_ref()
+                        .map_or(JsonValue::Null, |e| e.to_json(None)),
+                ));
+            }
+            println!("{}", obj.to_pretty_string());
+        } else {
+            let verb = if cmode == ContentUpdateMode::Patch {
+                "Patched content"
+            } else {
+                "Updated content"
+            };
+            println!(
+                "{verb} on task `{}` (`@{}`): {}",
+                outcome.task.id, outcome.task.project, outcome.task.title
+            );
+        }
+        return Ok(());
+    }
+
+    let outcome = record_progress(edit, Some(&effective_owner), note, anchor, action)?;
 
     let repeated = action != ProgressEvent::Progress
         && outcome
@@ -1637,8 +1807,9 @@ fn cmd_close(
             .to_string()
     })?;
     let scope = resolve_task_scope(opts, mode, "close")?;
+    let mut edit = TaskEdit::new(&opts.root, &id, scope.as_deref());
     if !attach_paths.is_empty() {
-        get_task(&opts.root, &id, scope.as_deref())?;
+        edit.preflight(&ProjectIndex::load(&opts.root)?)?;
     }
     if result_stdin {
         result = Some(read_stdin_text()?);
@@ -1654,12 +1825,10 @@ fn cmd_close(
     }
 
     let outcome = close_task(
-        &opts.root,
-        &id,
+        edit,
         resolution.unwrap_or(CloseResolution::Done),
         result,
         result_attachments,
-        scope.as_deref(),
     )?;
     let show_thread = mode != AccessMode::Worker;
     if opts.json {
@@ -1677,8 +1846,10 @@ fn cmd_close(
     Ok(())
 }
 
+#[cfg(test)]
 fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
     let entries = load_registry(root)?;
+    registry::check_previous_name(&entries, name)?;
     let entry = entries
         .into_iter()
         .find(|e| e.name == name)
@@ -1865,7 +2036,7 @@ mod integration_tests {
         ])
         .unwrap();
 
-        let created = load_tasks(&gtd_root).unwrap();
+        let created = task::load_tasks(&gtd_root).unwrap();
         let tid1 = created[0].id.clone();
         assert_eq!(tid1.len(), 6);
 
@@ -1950,12 +2121,12 @@ mod integration_tests {
             "feature shipped".into(),
         ])
         .unwrap();
-        let all_tasks = load_tasks(&gtd_root).unwrap();
+        let all_tasks = task::load_tasks(&gtd_root).unwrap();
         assert_eq!(all_tasks[0].status, TaskStatus::Done);
         assert_eq!(all_tasks[0].result.as_deref(), Some("feature shipped"));
         assert_eq!(all_tasks[1].status, TaskStatus::Open);
         assert_eq!(all_tasks.len(), 3);
-        assert_eq!(all_tasks[2].project, "sub_repo");
+        assert_eq!(all_tasks[2].project, "sub_repo".to_string());
         assert_eq!(all_tasks[2].status, TaskStatus::Open);
         assert_eq!(all_tasks[2].body.as_deref(), Some("feature shipped"));
 
@@ -2215,11 +2386,11 @@ mod integration_tests {
             &gtd_root,
             AddTaskParams {
                 from: None,
-                project: "hq".into(),
+                project: "hq".to_string(),
                 title: "route auth refresh to owner".into(),
                 thread: None,
                 git_head: None,
-                reply_to: vec!["svc_a".into()],
+                reply_to: vec!["svc_a".to_string()],
                 body: Some("confidential payload".into()),
                 attachments: Vec::new(),
             },

@@ -8,7 +8,7 @@ max_attachment_bytes = 20971520
 
 [policy]
 # Restrict non-interactive (non-TTY, e.g. Agent GUI/CLI) invocations to single-repo worker mode
-# (disables -A/--all-projects and remove), except inside repos listed in admin_repos.
+# (disables -A/--all-projects and remove), except inside projects whose aliases are listed in admin_repos.
 restrict_non_tty = true
 # When true, even PTY/TTY invocations default to restricted mode unless GTD_HUMAN=1 is set.
 require_human_env = false
@@ -81,6 +81,105 @@ impl Config {
 /// Lightweight zero-dependency TOML parser supporting sections, numbers, booleans,
 /// single-line or multi-line string arrays, and `#` comments.
 pub fn parse_config_toml(content: &str) -> Result<Config, String> {
+    parse_with_layout(content).map(|(cfg, _)| cfg)
+}
+
+#[derive(Default)]
+struct PolicyLayout {
+    header: Option<usize>,
+    admin_lines: Option<std::ops::Range<usize>>,
+}
+
+// Caller holds TaskLock across registry validation and the policy edit.
+pub(crate) fn set_admin(root: &Path, name: &str, grant: bool) -> Result<bool, String> {
+    let Some(updated) = edit_admin(root, |repos| {
+        if repos.iter().any(|r| r == name) == grant {
+            return;
+        }
+        if grant {
+            repos.push(name.to_owned());
+        } else {
+            repos.retain(|r| r != name);
+        }
+    })?
+    else {
+        return Ok(false);
+    };
+    crate::atomic_write(&config_path(root), &updated)?;
+    Ok(true)
+}
+
+pub(crate) fn renamed_admin(root: &Path, old: &str, new: &str) -> Result<Option<String>, String> {
+    edit_admin(root, |repos| {
+        if repos.iter().any(|name| name == old) {
+            repos.retain(|name| name != old && name != new);
+            repos.push(new.to_owned());
+        } else {
+            // A dangling grant must not silently elevate a renamed project.
+            repos.retain(|name| name != new);
+        }
+    })
+}
+
+fn edit_admin(root: &Path, edit: impl FnOnce(&mut Vec<String>)) -> Result<Option<String>, String> {
+    let path = config_path(root);
+    let content = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG_TOML.into(),
+        Err(e) => return Err(format!("failed to read {}: {e}", path.display())),
+    };
+    let (cfg, layout) = parse_with_layout(&content)?;
+    let mut repos = cfg.policy.admin_repos.clone();
+    edit(&mut repos);
+    if repos == cfg.policy.admin_repos {
+        return Ok(None);
+    }
+    let values = repos
+        .iter()
+        .map(|r| {
+            let escaped = r
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+                .replace('\t', "\\t");
+            format!("\"{escaped}\"")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let array = format!("[{values}]");
+    let mut lines: Vec<_> = content.split_inclusive('\n').collect();
+    let edit;
+    if let Some(range) = layout.admin_lines {
+        let first = lines[range.start];
+        let last = lines[range.end - 1];
+        let prefix = &first[..first.find('[').unwrap()];
+        let suffix = &last[strip_comment(last).trim_end().len()..];
+        edit = format!("{prefix}{array}{suffix}");
+        lines.splice(range, [edit.as_str()]);
+    } else {
+        let at = layout.header.unwrap_or(lines.len());
+        let newline = if at > 0 && !lines[at - 1].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let header = if layout.header.is_some() {
+            ""
+        } else {
+            "[policy]\n"
+        };
+        edit = format!("{newline}{header}admin_repos = {array}\n");
+        lines.insert(at, &edit);
+    }
+    let updated = lines.concat();
+    if parse_config_toml(&updated)?.policy.admin_repos != repos {
+        return Err("cannot encode admin_repos".into());
+    }
+    Ok(Some(updated))
+}
+
+fn parse_with_layout(content: &str) -> Result<(Config, PolicyLayout), String> {
+    let mut layout = PolicyLayout::default();
     let mut cfg = Config::default();
     let mut section = String::new();
     let lines: Vec<&str> = content.lines().collect();
@@ -95,6 +194,9 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
         }
         if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_string();
+            if section == "policy" {
+                layout.header = Some(idx);
+            }
             continue;
         }
 
@@ -134,6 +236,7 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
                 cfg.policy.require_human_env = parse_bool(&val, line_no)?;
             }
             ("policy", "admin_repos") => {
+                layout.admin_lines = Some(line_no - 1..idx);
                 let repos = parse_string_array(&val, line_no)?;
                 cfg.policy.admin_repos = repos.into_iter().filter(|r| !r.is_empty()).collect();
             }
@@ -143,7 +246,7 @@ pub fn parse_config_toml(content: &str) -> Result<Config, String> {
         }
     }
 
-    Ok(cfg)
+    Ok((cfg, layout))
 }
 
 fn strip_comment(line: &str) -> &str {

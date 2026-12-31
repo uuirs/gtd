@@ -144,19 +144,49 @@ fn code_anchor_since_commits_file_cap_and_readonly_target() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "commit 2"]);
 
+    // Two anchors share the old commit but have different dirty flags.
+    // The third is already at HEAD and needs no rev-list or diff.
+    success(cli(&repo, &ws, &["update", id, "current"]));
     let dot_git_before_show = snapshot_tree(&repo.join(".git"));
-    let shown_json = success(cli(&repo, &ws, &["show", id]));
+    let show = |json: bool| {
+        let trace = tmp.join(if json { "json.trace" } else { "plain.trace" });
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gtd"));
+        command
+            .current_dir(&repo)
+            .env("GIT_TRACE", &trace)
+            .arg("--root")
+            .arg(&ws)
+            .args(["show", id]);
+        if json {
+            command.arg("--json");
+        } else {
+            command.arg("--all");
+        }
+        let output = success(command.output().unwrap());
+        let calls = fs::read_to_string(trace).unwrap();
+        for (query, count) in [
+            ("rev-parse --verify --quiet", 2),
+            ("rev-list --count", 1),
+            ("diff --name-only", 1),
+        ] {
+            assert_eq!(calls.matches(query).count(), count, "{calls}");
+        }
+        output
+    };
+    let shown_json = show(true);
     assert_eq!(snapshot_tree(&repo.join(".git")), dot_git_before_show);
 
     assert!(shown_json.contains("\"status\": \"ok\""));
-    assert!(shown_json.contains("\"commits\": 2"));
+    assert_eq!(shown_json.matches("\"commits\": 2").count(), 2);
+    assert!(shown_json.contains("\"commits\": 0"));
     assert!(shown_json.contains("\"changed_files_total\": 12"));
     assert!(shown_json.contains("\"truncated\": true"));
     assert!(shown_json.contains("f00.txt"));
     assert!(shown_json.contains("f09.txt"));
     assert!(!shown_json.contains("f10.txt"));
 
-    let shown_text = success(cli_plain(&repo, &ws, &["show", id]));
+    let shown_text = show(false);
+    assert!(shown_text.contains("main, dirty") && shown_text.contains("main, clean"));
     assert!(shown_text.contains(&head0[..7]));
     assert!(shown_text.contains("since: 2 commits"));
     assert!(shown_text.contains("(+2 more)"));
@@ -349,9 +379,9 @@ fn coordinator_works_locally_and_routes_blind() {
         fs::create_dir_all(dir).unwrap();
         success(cli(dir, &ws, &["init", "--dir"]));
     }
-    fs::write(ws.join("config.toml"), "[policy]\nadmin_repos = [\"hq\"]\n").unwrap();
+    success(cli(&hq, &ws, &["repos", "--grant-admin", "hq"]));
     let admin = |args: &[&str]| success(cli(&hq, &ws, args));
-    assert!(admin(&["--help"]).contains("Coordinator Mode"));
+    assert!(admin(&["--help"]).contains("[Admin]"));
     let local = admin(&["ask", "manage rollout", "--body", "local plan"]);
     let local = task_id(&local);
     assert!(admin(&["show", local]).contains("local plan"));
@@ -445,11 +475,7 @@ fn all_destinations_must_be_registered_before_dispatch() {
     assert_eq!(success(cli(&dest, &ws, &[])).trim(), "[]");
     let routed = run(&["forward", id, "dest", "--reply"]);
     let id = task_id(&routed);
-    fs::write(
-        ws.join("config.toml"),
-        "[policy]\nadmin_repos = [\"source\"]\n",
-    )
-    .unwrap();
+    success(cli(&source, &ws, &["repos", "--grant-admin", "source"]));
     let offline = base.join("offline");
     fs::rename(&inbox, &offline).unwrap();
     assert!(!cli(&source, &ws, &["remove", "inbox"]).status.success());
@@ -503,11 +529,7 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     assert!(!cli(&a, &ws, &["remove", "alpha", "--with-tasks"])
         .status
         .success());
-    fs::write(
-        ws.join("config.toml"),
-        "[policy]\nadmin_repos = [\"alpha\"]\n",
-    )
-    .unwrap();
+    success(cli(&a, &ws, &["repos", "--grant-admin", "alpha"]));
     let run = |args: &[&str]| success(cli(&a, &ws, args));
     let outbound = run(&["ask", "-p", "beta", "request without subscription"]);
     let outbound_id = task_id(&outbound);
@@ -538,6 +560,8 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     assert!(success(cli(&b, &ws, &["--open"])).contains(outbound_id));
     success(cli(&b, &ws, &["close", other]));
     assert_eq!(run(&["--all"]).trim(), "[]");
+    assert!(!cli(&a, &ws, &["remove", "alpha"]).status.success());
+    run(&["repos", "--grant-admin", "alpha"]);
     assert!(run(&["remove", "alpha"]).contains("\"removed_tasks\": 0"));
     assert_eq!(snapshot_tree(&a), before);
     fs::remove_dir_all(base).unwrap();
@@ -633,11 +657,7 @@ fn clarification_returns_only_to_the_direct_sender() {
         fs::create_dir_all(dir).unwrap();
         success(cli(dir, &ws, &["init", "--dir"]));
     }
-    fs::write(
-        ws.join("config.toml"),
-        "[policy]\nadmin_repos = [\"coordinator\"]\n",
-    )
-    .unwrap();
+    success(cli(&hq, &ws, &["repos", "--grant-admin", "coordinator"]));
     let admin = |args: &[&str]| success(cli(&hq, &ws, args));
     let worker = |args: &[&str]| success(cli(&b, &ws, args));
     fs::write(a.join("spec"), "shared inputs").unwrap();
@@ -1025,5 +1045,314 @@ fn sent_lists_only_direct_requests_and_preserves_recipient_privacy() {
     assert!(api_sent.contains(downstream) && !api_sent.contains("[reply]"));
     assert_eq!(api_sent.matches("\"id\":").count(), 2);
     assert_eq!(success(cli(&c, &ws, &["--sent", "--all"])).trim(), "[]");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn repos_admin_requires_explicit_alias_and_changes_coordinator_access() {
+    let base = unique_tmp("admin");
+    let ws = base.join("workspace");
+    let hq = base.join("hq");
+    fs::create_dir_all(&hq).unwrap();
+    let run = |args: &[&str]| success(cli(&hq, &ws, args));
+    run(&["init", "--dir"]);
+    assert!(!run(&["repos", "--help"]).contains("--grant-admin"));
+    let path = ws.join("config.toml");
+    let initial =
+        "[policy]\nadmin_repos = [\n  \"other\",\n] # keep\n[runtime]\nmax_attachment_bytes = 42\n";
+    fs::write(&path, initial).unwrap();
+    for args in [
+        vec!["repos", "--grant-admin"],
+        vec!["repos", "--grant-admin", "missing"],
+        vec!["repos", "--revoke-admin", "missing"],
+        vec!["repos", "--grant-admin", "hq", "--revoke-admin", "hq"],
+        vec!["-A"],
+    ] {
+        assert!(!cli(&hq, &ws, &args).status.success());
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    let worker = base.join("worker");
+    fs::create_dir_all(&worker).unwrap();
+    success(cli(&worker, &ws, &["init", "--dir"]));
+    for (flag, enabled) in [("--grant-admin", true), ("--revoke-admin", false)] {
+        let args = ["repos", flag, "hq"];
+        assert!(run(&args).contains(&format!("\"admin\": {enabled}")));
+        assert!(run(&args).contains("\"changed\": false"));
+        assert_eq!(cli(&hq, &ws, &["-A"]).status.success(), enabled);
+        let plain = success(cli_plain(&worker, &ws, &["repos"]));
+        assert_eq!(plain.contains("`hq` [admin]"), enabled);
+        assert!(plain.contains("`worker` (`valid`)"));
+        let json = success(cli(&worker, &ws, &["repos"]));
+        assert_eq!(
+            json.matches("\"admin\": true").count(),
+            usize::from(enabled)
+        );
+        assert_eq!(
+            json.matches("\"admin\": false").count(),
+            2 - usize::from(enabled)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        initial.replace("[\n  \"other\",\n]", "[\"other\"]")
+    );
+    for initial in ["[runtime]", "[policy]"] {
+        fs::write(&path, initial).unwrap();
+        run(&["repos", "--grant-admin", "hq"]);
+        run(&["-A"]);
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn rename_rewrites_aliases_and_preserves_routes_admin_and_history() {
+    let base = unique_tmp("rename");
+    let ws = base.join("workspace");
+    let a = base.join("fronend");
+    let b = base.join("api");
+    for dir in [&a, &b] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    let run = |args: &[&str]| success(cli(&a, &ws, args));
+    run(&["repos", "--grant-admin", "fronend"]);
+    assert!(run(&["repos", "--rename", "fronend", "fronend"]).contains("\"changed\": false"));
+    fs::write(a.join("input"), "fronend").unwrap();
+    let closed = run(&["ask", "fronend original"]);
+    run(&["close", task_id(&closed), "--result", "fronend result"]);
+    let request = run(&[
+        "ask",
+        "-p",
+        "api",
+        "check",
+        "--body",
+        "fronend docs",
+        "--attach",
+        "input",
+        "--reply",
+    ]);
+    let id = task_id(&request);
+    success(cli(&b, &ws, &["update", id, "--start", "working"]));
+    let before = snapshot_tree(&ws);
+    assert!(!cli(&a, &ws, &["repos", "--rename", "api", "fronend"])
+        .status
+        .success());
+    assert_eq!(before, snapshot_tree(&ws));
+    for (old, new) in [("fronend", "frontend"), ("frontend", "web")] {
+        let renamed = run(&["repos", "--rename", old, new]);
+        assert!(renamed.contains("\"changed\": true"));
+    }
+    run(&["repos", "--rename", "api", "service"]);
+    let mut expected = before;
+    let mut after = snapshot_tree(&ws);
+    for file in ["projects.toml", "TASKS.md", "config.toml"] {
+        assert_ne!(
+            expected.remove(Path::new(file)),
+            after.remove(Path::new(file))
+        );
+    }
+    assert_eq!(expected, after);
+    let index = fs::read_to_string(ws.join("TASKS.md")).unwrap();
+    for text in [
+        "`@service`",
+        "`@web`",
+        "from: `web`",
+        "reply_to: `@web`",
+        "fronend docs",
+        "fronend original",
+        "fronend result",
+    ] {
+        assert!(index.contains(text), "{text}: {index}");
+    }
+    assert!(!index.contains("`@fronend`"));
+    let list = run(&["repos"]);
+    assert!(!list.contains("\"id\"") && list.contains("\"admin\": true"));
+    assert!(!cli(&a, &ws, &["repos", "--rename", "service", "fronend"])
+        .status
+        .success());
+    let c = base.join("new");
+    fs::create_dir_all(&c).unwrap();
+    assert!(!cli(&c, &ws, &["init", "--dir", "--name", "frontend"])
+        .status
+        .success());
+    assert!(run(&["-A"]).contains("service"));
+    assert!(run(&["--sent"]).contains("service"));
+    let shown = success(cli(&b, &ws, &["show", id]));
+    assert!(shown.contains("fronend docs") && shown.contains("working"));
+    for old in ["fronend", "frontend"] {
+        let out = cli_plain(&b, &ws, &["ask", "-p", old, "stale"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("renamed to 'web'"));
+    }
+    success(cli(&b, &ws, &["close", id, "--result", "done"]));
+    assert!(run(&[]).contains("\"project\": \"web\""));
+    assert!(run(&["--sent", "--all"]).contains(id));
+    run(&["repos", "--rename", "web", "fronend"]);
+    assert!(run(&["--sent", "--all"]).contains(id));
+    run(&["repos", "--revoke-admin", "fronend"]);
+    assert!(!cli(&a, &ws, &["-A"]).status.success());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ordinary_commands_recover_each_interrupted_rename_phase() {
+    let base = unique_tmp("rename-recovery");
+    let ws = base.join("workspace");
+    let dir = base.join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| success(cli(&dir, &ws, args));
+    run(&["init", "--dir"]);
+    run(&["repos", "--grant-admin", "old"]);
+    let request = run(&["ask", "old title", "--body", "中文 old"]);
+    let files = ["TASKS.md", "config.toml", "projects.toml"];
+    let snapshot = || files.map(|f| fs::read_to_string(ws.join(f)).unwrap());
+    let before = snapshot();
+    run(&["repos", "--rename", "old", "新项目"]);
+    let after = snapshot();
+    let [tasks, config, registry] = &after;
+    let journal = format!(
+        "gtd-rename-v1 {} {} {}\n{tasks}{config}{registry}",
+        tasks.len(),
+        config.len(),
+        registry.len()
+    );
+    let pending = ws.join("rename.pending");
+    for count in 0..=files.len() {
+        for i in count..files.len() {
+            fs::write(ws.join(files[i]), &before[i]).unwrap();
+        }
+        fs::write(&pending, &journal).unwrap();
+        let board = run(&["tasks", "-A"]);
+        assert!(board.contains(task_id(&request)) && board.contains("新项目"));
+        assert_eq!(snapshot(), after);
+        assert!(!pending.exists());
+    }
+    fs::write(&pending, "gtd-rename-v1 123 0 0\ntruncated").unwrap();
+    assert!(!cli(&dir, &ws, &["ask", "do not write"]).status.success());
+    assert_eq!(snapshot(), after);
+    assert!(pending.exists());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn live_task_lock_never_expires_and_process_death_releases_it() {
+    use std::time::{Duration, Instant, SystemTime};
+    let base = unique_tmp("task-lock");
+    let ws = base.join("workspace");
+    let dir = base.join("project");
+    fs::create_dir_all(&dir).unwrap();
+    success(cli(&dir, &ws, &["init", "--dir"]));
+    let added = success(cli(&dir, &ws, &["ask", "probe"]));
+    let id = task_id(&added);
+    let lock = fs::File::options()
+        .write(true)
+        .open(ws.join(".tasks.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    lock.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let blocked = cli(&dir, &ws, &["ask", "must not escape lock"]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("lock_timeout"));
+    lock.unlock().unwrap();
+
+    // Block the child inside append_progress_entry while it holds the task lock.
+    success(cli(&dir, &ws, &["update", id, "first"]));
+    let log = fs::File::options()
+        .write(true)
+        .open(ws.join("progress").join(format!("{id}.md")))
+        .unwrap();
+    log.lock().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gtd"))
+        .current_dir(&dir)
+        .arg("--root")
+        .arg(&ws)
+        .args(["update", id, "interrupted"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => break,
+            Ok(()) => lock.unlock().unwrap(),
+            Err(e) => panic!("{e}"),
+        }
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    lock.try_lock().unwrap();
+    lock.unlock().unwrap();
+    log.unlock().unwrap();
+    success(cli(&dir, &ws, &["update", id, "recovered"]));
+    let report = success(cli(&dir, &ws, &["show", id, "--all"]));
+    assert!(report.contains("recovered") && !report.contains("interrupted"));
+    assert!(!success(cli(&dir, &ws, &["tasks"])).contains("must not escape lock"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn orphan_cleanup_is_explicit_and_preserves_all_references() {
+    let base = unique_tmp("orphans");
+    let ws = base.join("workspace");
+    let admin = base.join("hq");
+    let worker = base.join("worker");
+    for dir in [&admin, &worker] {
+        fs::create_dir_all(dir).unwrap();
+        success(cli(dir, &ws, &["init", "--dir"]));
+    }
+    let run = |args: &[&str]| success(cli(&admin, &ws, args));
+    run(&["repos", "--grant-admin", "hq"]);
+    let cleanup = ["remove", "--orphan-attachments"];
+    assert!(!success(cli_plain(&worker, &ws, &["--help"])).contains("orphan-attachments"));
+    assert!(!cli(&worker, &ws, &["remove", "--help"]).status.success());
+    let help = run(&["remove", "--help"]);
+    assert!(help.contains("--orphan-attachments") && help.contains("--dry-run"));
+    for name in ["input", "result", "active", "stray"] {
+        fs::write(worker.join(name), name).unwrap();
+    }
+    let work = |args: &[&str]| success(cli(&worker, &ws, args));
+    let req = work(&["ask", "archived", "--attach", "input"]);
+    work(&["close", task_id(&req), "--attach", "result"]);
+    work(&["ask", "active", "--attach", "active"]);
+    let store = ws.join("attachments");
+    fs::write(store.join("0123456789abcdef"), "unrelated").unwrap();
+    fs::write(store.join(".pending"), "not a blob").unwrap();
+    let keep = snapshot_tree(&ws);
+    // A failed second attachment leaves the first one staged without a task.
+    assert!(!cli(
+        &worker,
+        &ws,
+        &["ask", "failed", "--attach", "stray", "--attach", "absent"]
+    )
+    .status
+    .success());
+    let before = snapshot_tree(&ws);
+    assert_eq!(before.len(), keep.len() + 1);
+    assert!(!cli(&worker, &ws, &cleanup).status.success());
+    for args in [
+        vec!["remove", "--orphan-attachments", "worker"],
+        vec!["remove", "--dry-run"],
+        vec!["remove", "--orphan-attachments", "--with-tasks"],
+    ] {
+        assert!(!cli(&admin, &ws, &args).status.success());
+    }
+    let preview = run(&["remove", "--orphan-attachments", "--dry-run"]);
+    assert!(
+        preview.contains("\"dry_run\": true")
+            && preview.contains("\"orphan_attachments\": 1")
+            && preview.contains("\"bytes\": 5")
+    );
+    assert_eq!(snapshot_tree(&ws), before);
+    let index = ws.join("TASKS.md");
+    let good = fs::read_to_string(&index).unwrap();
+    fs::write(&index, format!("{good}  attach: incomplete\n")).unwrap();
+    assert!(!cli(&admin, &ws, &cleanup).status.success());
+    fs::write(&index, good).unwrap();
+    assert_eq!(snapshot_tree(&ws), before);
+    assert!(run(&cleanup).contains("\"orphan_attachments\": 1"));
+    assert_eq!(snapshot_tree(&ws), keep);
+    assert!(run(&cleanup).contains("\"orphan_attachments\": 0"));
     fs::remove_dir_all(base).unwrap();
 }

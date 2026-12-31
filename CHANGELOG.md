@@ -1,14 +1,29 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
-First release of gtd, a local CLI for handing off work between people and agents.
+First release of gtd, a task manager that helps people and AI agents hand off work across sessions and projects.
 
-- Append notes with `gtd update`. Use `--start` to begin work and `--release` to return it to the queue. This replaces the pre-release `progress` command.
-- Resume a task across sessions with progress notes, Git revision details and a next step.
-- Register plain directories or use automatic Git project discovery. Linked worktrees share a queue.
-- Track directly dispatched requests with `gtd --sent`.
-- Request work across projects, attach inputs, forward requests and route replies or clarification questions.
-- Use JSON output for automation. Non-interactive workers read tasks in their current project only.
+### Resume unfinished work
 
-Sessions must share a local workspace. There is no hosted synchronization.
+- Tasks retain the original request, progress notes, revisions, attachments and final result. A handoff can return work to the queue while preserving the investigation.
+- Git snapshots record the commit, branch and working tree state when available. Returning users can review subsequent commits and changed files.
+- Checklists support targeted edits and full revisions. The latest version appears first, with the complete history available for review.
+
+### Find a previous solution
+
+- English and Chinese search supports BM25 relevance ranking and literal substring matching across titles, content, results and attachment names.
+- Searches can include closed tasks and superseded revisions independently.
+
+### Work across projects
+
+- Projects can send requests with attachments, track direct requests, forward work, ask for clarification and receive results in their own queue.
+- Non-interactive coordinators can review cross-project summaries and route requests while the receiving project controls task details and updates.
+- Git projects register automatically and linked worktrees share a queue. Ordinary directories can have independent queues. Alias changes preserve task IDs, reply routes and coordinator grants.
+- Automation can read JSON output. Workspace maintenance includes a preview of unreferenced attachments before deletion.
+
+### Distribution
+
+Prebuilt binaries cover macOS ARM64, Linux x86_64 (musl) and Linux ARM64 (GNU). Each archive has a SHA-256 checksum.
+
+Users of the experimental repo ID format need a fresh workspace. Set `GTD_ROOT` to a new directory to preserve the previous data.

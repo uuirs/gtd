@@ -20,7 +20,7 @@ cargo install --path . --locked  # from a checkout
 gtd --version
 ```
 
-After v0.1.0 is published, use `cargo install gtd --version 0.1.0 --locked` or run `sh install.sh` from a checkout for a prebuilt macOS or Linux binary. The script verifies SHA-256 and installs to `~/.local/bin` by default. Run `gtd --help` for commands or `gtd update --help` for examples. Append `--json` for machine-readable output.
+After v0.1.0 is published, use `cargo install gtd --version 0.1.0 --locked` or run `sh install.sh` from a checkout for a prebuilt binary for macOS (Apple silicon) or Linux (x86_64 or ARM64). The script verifies SHA-256 and installs to `~/.local/bin` by default. Run `gtd --help` for commands or `gtd update --help` for examples. Append `--json` for machine-readable output.
 
 ## Connect an agent
 

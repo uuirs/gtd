@@ -20,7 +20,7 @@ cargo install --path . --locked  # 在源码目录中执行
 gtd --version
 ```
 
-v0.1.0 发布后，可以用 `cargo install gtd --version 0.1.0 --locked` 安装，也可以在源码目录运行 `sh install.sh` 下载 macOS 或 Linux 预编译版本。脚本会校验 SHA-256，默认安装到 `~/.local/bin`。
+v0.1.0 发布后，可以用 `cargo install gtd --version 0.1.0 --locked` 安装，也可以在源码目录运行 `sh install.sh` 下载 macOS（Apple 芯片）或 Linux（x86_64、ARM64）预编译版本。脚本会校验 SHA-256，默认安装到 `~/.local/bin`。
 
 运行 `gtd --help` 查看命令，运行 `gtd update --help` 查看示例。自动化调用时可加 `--json` 获取结构化输出。
 

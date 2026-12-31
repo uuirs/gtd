@@ -84,6 +84,11 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         "By default shows the latest revised content and subsequent progress.\n--content prints only the unified current content (body/latest revision plus subsequent progress) for editing or patching.\n--all shows the original body and full append-only history.\n--export copies attachments to disk.",
     );
     add(
+        "search <query...> [--grep] [--case-sensitive] [--all] [--history] [--limit <n>]",
+        "Search tasks by BM25 relevance or literal grep.",
+        "Defaults to BM25 ranking across active tasks in the current project (titles weighted 2x over current content).\n--grep switches to exact literal substring matching (case-insensitive by default; add --case-sensitive for exact case).\n--all includes closed tasks. --history also searches superseded content and older progress entries.\n--limit sets the maximum number of results (default: 10).\n\n  gtd search \"login timeout\"\n  gtd search --grep ERR_TIMEOUT --all",
+    );
+    add(
         if worker {
             "update <id> [note...|--stdin] [--content|--patch] [--start|--release]"
         } else {

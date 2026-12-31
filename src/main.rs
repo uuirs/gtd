@@ -5,6 +5,7 @@ mod help;
 mod json;
 mod registry;
 mod rename;
+mod search;
 mod task;
 mod time;
 use std::env;
@@ -63,6 +64,7 @@ use crate::json::JsonValue;
 use crate::registry::{
     load_registry, registry_path, save_registry, validate_project_name, ProjectEntry, ProjectIndex,
 };
+use crate::search::{build_searchable_body, search_tasks, SearchMode};
 use crate::task::{
     add_task, close_task, counts_by_project, export_task_attachments, forward_task, get_task,
     load_progress, project_current_view, record_progress, render_current_content, store_attachment,
@@ -267,6 +269,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "ask" => cmd_ask(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
+        "search" => cmd_search(&opts, &positional[1..], mode),
         "tasks" => cmd_tasks(&opts, &positional[1..], mode),
         "update" => cmd_update(&opts, &positional[1..], mode),
         "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
@@ -1327,6 +1330,130 @@ fn enforce_restricted_repo_target(root: &Path, req: &str, cmd_name: &str) -> Res
             "cannot access repo '{req}' via '{cmd_name}' from '@{}'; delegate via 'gtd ask -p {req} ...' or copy via 'gtd forward <id> {req}'",
             cwd_repo.name
         ));
+    }
+    Ok(())
+}
+
+fn cmd_search(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+    let mut query_parts: Vec<String> = Vec::new();
+    let mut grep_mode = false;
+    let mut case_sensitive = false;
+    let mut include_history = false;
+    let mut limit: usize = 10;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--grep" => grep_mode = true,
+            "--case-sensitive" => case_sensitive = true,
+            "--history" => include_history = true,
+            "--limit" => {
+                idx += 1;
+                let raw = args
+                    .get(idx)
+                    .ok_or_else(|| "missing value for --limit".to_string())?;
+                limit = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --limit value '{raw}'"))?;
+            }
+            other if !other.starts_with('-') => query_parts.push(other.to_string()),
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+        idx += 1;
+    }
+    if case_sensitive && !grep_mode {
+        return Err("--case-sensitive requires --grep".to_string());
+    }
+    let query = query_parts.join(" ");
+    if query.trim().is_empty() {
+        return Err(
+            "usage: gtd search <query...> [--grep] [--case-sensitive] [--all] [--history] [--limit <n>]"
+                .to_string(),
+        );
+    }
+
+    let scope = resolve_task_scope(opts, mode, "search")?;
+    let projects = ProjectIndex::load(&opts.root)?;
+    let all_items = task::load_tasks_with_index(&opts.root, &projects)?;
+    let filtered: Vec<_> = all_items
+        .into_iter()
+        .filter(|it| {
+            let proj_ok = scope.as_deref().is_none_or(|p| p == it.project);
+            let status_ok = opts.all || !it.status.is_closed();
+            proj_ok && status_ok
+        })
+        .collect();
+
+    let mut docs = Vec::with_capacity(filtered.len());
+    for item in &filtered {
+        let progress = load_progress(&opts.root, &item.id)?;
+        let body = build_searchable_body(item, &progress, include_history);
+        docs.push((item, body));
+    }
+
+    let search_mode = if grep_mode {
+        SearchMode::Grep { case_sensitive }
+    } else {
+        SearchMode::Bm25
+    };
+    let hits = search_tasks(&docs, &query, search_mode, limit);
+
+    if opts.json {
+        let arr: Vec<JsonValue> = hits
+            .iter()
+            .map(|h| {
+                let mut fields = vec![
+                    ("id", JsonValue::Str(h.item.id.clone())),
+                    ("status", JsonValue::Str(h.item.status.as_str().to_string())),
+                    ("date", JsonValue::Str(h.item.date.clone())),
+                    ("project", JsonValue::Str(h.item.project.clone())),
+                    ("title", JsonValue::Str(h.item.title.clone())),
+                    ("match_count", JsonValue::Uint(h.match_count as u64)),
+                    (
+                        "snippets",
+                        JsonValue::Array(
+                            h.snippets
+                                .iter()
+                                .map(|s| JsonValue::Str(s.clone()))
+                                .collect(),
+                        ),
+                    ),
+                ];
+                if !grep_mode {
+                    let rounded = (h.score * 1000.0).round() / 1000.0;
+                    fields.push(("score", JsonValue::Str(format!("{rounded:.3}"))));
+                }
+                JsonValue::obj(fields)
+            })
+            .collect();
+        println!("{}", JsonValue::Array(arr).to_pretty_string());
+        return Ok(());
+    }
+
+    if hits.is_empty() {
+        println!("No matching tasks found.");
+        return Ok(());
+    }
+    for h in &hits {
+        let mark = h.item.status.checkbox();
+        if grep_mode {
+            println!(
+                "- {mark} `{}` `[{}]` `@{}` {} ({} match{})",
+                h.item.id,
+                h.item.date,
+                h.item.project,
+                h.item.title,
+                h.match_count,
+                if h.match_count == 1 { "" } else { "es" }
+            );
+        } else {
+            println!(
+                "- {mark} `{}` `[{}]` `@{}` {} (score {:.2})",
+                h.item.id, h.item.date, h.item.project, h.item.title, h.score
+            );
+        }
+        for s in &h.snippets {
+            println!("  {s}");
+        }
     }
     Ok(())
 }

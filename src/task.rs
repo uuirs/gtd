@@ -2116,6 +2116,7 @@ mod tests {
         once(&["-A", "update", id, "note"]);
         once(&["-A", "update", id, "--content", "old"]);
         once(&["-A", "update", id, "--patch", "@@\n-old\n+new"]);
+        once(&["-A", "search", "new", "--grep"]);
         once(&["-A", "close", id, "--attach", proof.to_str().unwrap()]);
         let tasks = load_tasks(&root).unwrap();
         assert_eq!(tasks.len(), 10_000);

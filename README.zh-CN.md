@@ -73,15 +73,6 @@ gtd close <id> --result "给 .grid-item 加 min-width: 0 解决。320px 和 768p
 
 ## 安装
 
-Homebrew（首次安装时添加此仓库作为 tap）
-
-```sh
-brew tap uuirs/gtd https://github.com/uuirs/gtd.git
-brew install uuirs/gtd/gtd
-```
-
-也可以用 Cargo 安装。
-
 ```sh
 cargo install gtd --version 0.1.0 --locked
 ```

@@ -73,15 +73,6 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 
 ## Install
 
-Homebrew uses this repository as a tap.
-
-```sh
-brew tap uuirs/gtd https://github.com/uuirs/gtd.git
-brew install uuirs/gtd/gtd
-```
-
-Or install with Cargo.
-
 ```sh
 cargo install gtd --version 0.1.0 --locked
 ```

@@ -1,0 +1,182 @@
+{
+  "scope": "handoff read-only probe and judge only",
+  "metrics": [
+    {
+      "arm": "handoff",
+      "correct": 3,
+      "calls": 22,
+      "input": 56013,
+      "cache": 27264,
+      "output": 1311,
+      "cny": 0.06180228,
+      "write": 0,
+      "summary": 0,
+      "probe": 0.06180228,
+      "tools": 12,
+      "cnyPerCorrect": 0.02060076
+    }
+  ],
+  "judge": {
+    "calls": 10,
+    "input": 1936,
+    "cache": 128,
+    "output": 10,
+    "cny": 0.0019785600000000003
+  },
+  "total": 0.06378084,
+  "projected500": 3.189042,
+  "results": [
+    {
+      "arm": "handoff",
+      "index": 327,
+      "id": "gpt4_4edbafa2",
+      "type": "temporal-reasoning",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 963,
+      "cache": 1280,
+      "output": 76,
+      "cny": 0.0012926
+    },
+    {
+      "arm": "handoff",
+      "index": 57,
+      "id": "1faac195",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 7312,
+      "cache": 1280,
+      "output": 79,
+      "cny": 0.007653599999999999
+    },
+    {
+      "arm": "handoff",
+      "index": 12,
+      "id": "c960da58",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 4048,
+      "cache": 1280,
+      "output": 67,
+      "cny": 0.0043416
+    },
+    {
+      "arm": "handoff",
+      "index": 379,
+      "id": "031748ae",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 4129,
+      "cache": 1408,
+      "output": 88,
+      "cny": 0.00450916
+    },
+    {
+      "arm": "handoff",
+      "index": 140,
+      "id": "caf03d32",
+      "type": "single-session-preference",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 4795,
+      "cache": 1280,
+      "output": 490,
+      "cny": 0.0067806
+    },
+    {
+      "arm": "handoff",
+      "index": 125,
+      "id": "81507db6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "calls": 3,
+      "input": 13321,
+      "cache": 14080,
+      "output": 151,
+      "cny": 0.014206600000000002
+    },
+    {
+      "arm": "handoff",
+      "index": 114,
+      "id": "gpt4_e05b82a6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "calls": 3,
+      "input": 1026,
+      "cache": 2816,
+      "output": 140,
+      "cny": 0.0016423199999999998
+    },
+    {
+      "arm": "handoff",
+      "index": 71,
+      "id": "6d550036",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 7589,
+      "cache": 1280,
+      "output": 69,
+      "cny": 0.0078906
+    },
+    {
+      "arm": "handoff",
+      "index": 377,
+      "id": "a1eacc2a",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 1417,
+      "cache": 1280,
+      "output": 93,
+      "cny": 0.0018146
+    },
+    {
+      "arm": "handoff",
+      "index": 52,
+      "id": "8e9d538c",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 2,
+      "input": 11413,
+      "cache": 1280,
+      "output": 58,
+      "cny": 0.0116706
+    }
+  ]
+}

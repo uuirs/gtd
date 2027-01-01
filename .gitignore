@@ -6,3 +6,7 @@ projects.toml
 OVERVIEW.md
 INBOX.md
 views/
+
+# Local public datasets, generated workspaces and per-call logs
+/bench/datasets/
+/bench/results/

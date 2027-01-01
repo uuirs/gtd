@@ -6,7 +6,9 @@ English · [简体中文](README.zh-CN.md)
 
 **Compaction forgets. `HANDOFF.md` rots. Tasks survive.**
 
-gtd is a local task manager for people and AI agents. One task per unfinished outcome: the goal, what was tried, why it failed and what to check next. Any session or project can pick it up without replaying the conversation.
+gtd is a local task manager for people and AI agents. One task per unfinished outcome: the goal, what was tried, why it failed and what to check next. Resume in the same project, or send another project a request and get the result back in your queue.
+
+**Tasks and progress live in Markdown.** No SQL database. The queue lives in `TASKS.md`, with one history per task in `progress/<id>.md`. Edit a checklist or apply a patch through gtd and keep the earlier versions. Project registration and policy use TOML.
 
 ## Your agent doesn't need a longer memory
 
@@ -14,26 +16,36 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 **Compaction is a summary written by someone who doesn't know the next question.** It runs when the window fills, not when the work reaches a good stopping point. It compresses everything into one blob, so finished work and open work blur together. And it only lives inside the session that produced it.
 
-**`HANDOFF.md` is a diary, not a work queue.** Three sessions cover a compiler bug, a layout issue and a plugin. The compiler fix is done, the layout needs one more check, the plugin is still open, buried under days of notes. The next reader has to guess which entries still apply. In our benchmark the file reached 25 KB after just 8 topics. Agent `read` tools commonly truncate at around 50 KB.
+**`HANDOFF.md` is a diary, not a work queue.** Three sessions cover a compiler bug, a layout issue and a plugin. The compiler fix is done, the layout needs one more check, the plugin is still open, buried under days of notes. The next reader has to guess which entries still apply—and over long histories, agents trying to keep one mutable file concise end up rewriting it from scratch and silently dropping older facts (in our 50-case LongMemEval-S run, 43 of 49 final files stayed under 50 KB via 442 whole-file rewrites, yet accuracy collapsed to 29.2%).
 
 **Unfinished work already has a shape: a task.** It has an owner, a status, a history and a definition of done. gtd stores exactly that, outside your repo, one task at a time, so the next agent reads the 3 KB it needs instead of the 25 KB you happened to write.
 
 ## Receipts
 
-We tried to prove `HANDOFF.md` wrong. On accuracy, we couldn't. On cost, we could.
+At 8 topics per workspace (160 paired LongMemEval Oracle evaluations), `HANDOFF.md` stays around ~25 KB and matches `gtd` on accuracy (84.4% vs 81.3%, `p = 0.50`), while `gtd` costs **19.9% less** (cheaper in 18 of 20 batches, `p = 0.0004`).
 
-160 paired, unseen LongMemEval evaluations. Same model, same transcripts, sandboxed tools on both sides:
+Once histories grow to real multi-session length (**LongMemEval-S**, 39–61 sessions per episode, 50-case stratified sample, **48 paired completions**; same `deepseek-flash` model, same transcripts, symmetric retrieval prompts on `gtd` and `HANDOFF.md`), a single mutable file hits a hard trade-off:
 
-| | gtd | `HANDOFF.md` (read/edit/write/grep) |
-| :--- | ---: | ---: |
-| LLM-judge accuracy | 81.3% | 84.4% (difference not significant, p = 0.50) |
-| Total cost | **−19.9%** | baseline |
-| Cheaper batches | **18 of 20** (sign test p = 0.0004) | |
-| Stored per topic | ~3.5 KB per task, read on demand | one file, 25.2 KB per 8 topics |
+| | `gtd` | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
+| :--- | ---: | ---: | ---: | ---: |
+| Blind LLM-judge accuracy | **79.2%** (38/48) | **81.3%** (39/48) | 62.5% (30/48) | 29.2% (14/48) |
+| Total cost (48 cases) | **¥15.01** | ¥44.96 (**3.00×**) | ¥20.77 (1.38×) | ¥22.91 (1.53×) |
+| Cost per correct answer | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
 
-Earlier ablations found that recording notes *before* compaction beats writing them afterwards. Resuming one topic from a gtd task took about 1k tokens of prompt. Resuming it from the full compacted history took about 17.5k.
+- Default `HANDOFF.md` (`read/edit/write/grep`) collapses to **29.2%** through blind whole-file overwrites (McNemar `p = 0.000019`).
+- Disabling `write` (`HANDOFF.md no-write`) saves accuracy—matching `gtd` (**81.3% vs 79.2%**, McNemar `p = 1.00`)—but every file bloats past 50 KB (median **110.5 KB**), pushing cost to **3.00× `gtd`** (`gtd` is cheaper in **49 of 49** cases, saving **66.6%**).
+- Against `compact`, `gtd` leads by +16.7 pp at lower cost (¥15.01 vs ¥20.77), though the accuracy gap is not statistically significant after multiple-comparison correction (paired `p = 0.077`, Bonferroni `p = 0.23`). `gtd` also provides lifecycle guarantees that a markdown file or session summary cannot: atomic start/release, cross-project replies, Git anchors and an append-only audit trail *(not measured by this benchmark)*.
 
-Accuracy is a wash at this scale, and we say so. What you get is cheaper recall and real lifecycle guarantees: atomic start and release, cross-project replies, Git anchors and an append-only audit trail. A markdown file can't give you those. Full method, limits and reproduction steps: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Full method, failure analysis, exclusions, per-type breakdown and generated summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
+
+**Reproduce & help us debug:**
+
+```sh
+./bench/reproduce_longmem_s.sh --dry                              # Verify dataset & 50-case sample (no API calls)
+./bench/reproduce_longmem_s.sh bench/results/longmem-s-50-repro   # Run full 50-case benchmark + blind judge
+```
+
+Benchmarks are easy to get subtly wrong. All harnesses, prompts, manifests and per-question summaries live in [`bench/`](bench/)—**we actively welcome debugging, audits, issues and PRs** if you spot a flaw or a fairer baseline.
 
 ## Thirty seconds
 
@@ -56,10 +68,19 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 - **Staleness checks.** In Git projects, each update records commit, branch and working tree state. `show` lists the commits and files that changed since, so the next agent re-checks old findings instead of trusting them.
 - **Revisions without amnesia.** Rewrite the checklist and the latest version comes first. `show --all` still has the original request, every revision and the evidence behind each one.
 - **Search across everything you've ever closed.** `gtd search "login timeout" --all --history` uses BM25 ranking in English and Chinese, or `--grep` for an exact `ERR_TIMEOUT`. `--all` adds closed tasks and `--history` adds superseded revisions. It runs in about 85 ms over 1,000 tasks.
-- **Cross-project requests with replies.** The frontend asks the API project for a fix. The API project gets its own task and keeps its notes private. When it closes the task, the result lands back in the frontend's queue. Missing details? It can send the request back as blocked, with a question.
-- **Coordinators that route without snooping.** A coordinator sees cross-project summaries and forwards work. Task details, edits and closure stay with the project that owns them.
+- **Each round ends explicitly.** The frontend requests a fix and a reply from the API project. The API project can return a result or ask the direct sender for clarification. Either action ends the request. A response cannot trigger another clarification. Another round takes a new request.
+- **Route work without opening it.** In non-interactive Admin mode, coordinators see summaries and can forward requests. They cannot directly read, edit or close another project's tasks. Role-specific help guides agents toward permitted actions. These CLI rules provide no OS-level file isolation.
 
 ## Install
+
+Homebrew uses this repository as a tap.
+
+```sh
+brew tap uuirs/gtd https://github.com/uuirs/gtd.git
+brew install uuirs/gtd/gtd
+```
+
+Or install with Cargo.
 
 ```sh
 cargo install gtd --version 0.1.0 --locked

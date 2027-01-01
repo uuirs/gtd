@@ -1,0 +1,457 @@
+{
+  "config": {
+    "ids": [
+      "6a1eabeb",
+      "184da446",
+      "0a995998",
+      "b5ef892d",
+      "gpt4_2655b836",
+      "gpt4_0b2f1d21",
+      "5d3d2817",
+      "dccbc061",
+      "6a27ffc2",
+      "22d2cb42",
+      "3a704032",
+      "gpt4_a56e767c",
+      "b9cfe692",
+      "gpt4_b4a80587",
+      "b86304ba",
+      "25e5aa4f"
+    ],
+    "settings": {
+      "enabled": true,
+      "reserveTokens": 16384,
+      "keepRecentTokens": 8000
+    },
+    "windowSize": 40000,
+    "model": "deepseek-flash",
+    "pricing": {
+      "input": 0.3,
+      "output": 1.2,
+      "cacheRead": 0.006,
+      "cacheWrite": 0
+    },
+    "pi": "0.85.1",
+    "gtd": "gtd 0.1.0"
+  },
+  "stats": [
+    {
+      "topics": 8,
+      "arm": "gtd",
+      "correct": 5,
+      "status": "complete",
+      "capped": 0,
+      "n": 8,
+      "write": 0.03309834,
+      "blockRounds": 9,
+      "summary": 0,
+      "compactions": 0,
+      "probe": 0.006037476,
+      "inputPerQuery": 5313.875,
+      "probeTools": 35,
+      "total": 0.039135816,
+      "perCorrect": 0.007827163199999999,
+      "coldWrite": 0.11984009999999999,
+      "coldProbe": 0.0147681,
+      "maxContext": 10553
+    },
+    {
+      "topics": 8,
+      "arm": "handoff",
+      "correct": 6,
+      "status": "complete",
+      "capped": 0,
+      "n": 8,
+      "write": 0.039710088,
+      "blockRounds": 9,
+      "summary": 0,
+      "compactions": 0,
+      "probe": 0.01793904,
+      "inputPerQuery": 8510.5,
+      "probeTools": 8,
+      "total": 0.057649127999999994,
+      "perCorrect": 0.009608187999999998,
+      "coldWrite": 0.09864179999999997,
+      "coldProbe": 0.020949599999999995,
+      "maxContext": 13773
+    },
+    {
+      "topics": 8,
+      "arm": "compact",
+      "correct": 5,
+      "status": "complete",
+      "capped": 0,
+      "n": 8,
+      "write": 0.021848628000000002,
+      "blockRounds": 9,
+      "summary": 0.016621884,
+      "compactions": 3,
+      "probe": 0.0015854159999999999,
+      "inputPerQuery": 21167.25,
+      "probeTools": 0,
+      "total": 0.040055928,
+      "perCorrect": 0.0080111856,
+      "coldWrite": 0.0830268,
+      "coldProbe": 0.0509586,
+      "maxContext": 29219
+    },
+    {
+      "topics": 16,
+      "arm": "gtd",
+      "correct": 6,
+      "status": "complete",
+      "capped": 0,
+      "n": 8,
+      "write": 0.070287,
+      "blockRounds": 9,
+      "summary": 0,
+      "compactions": 0,
+      "probe": 0.006253439999999999,
+      "inputPerQuery": 4652.5,
+      "probeTools": 32,
+      "total": 0.07654044,
+      "perCorrect": 0.01275674,
+      "coldWrite": 0.23210459999999997,
+      "coldProbe": 0.0130272,
+      "maxContext": 12049
+    },
+    {
+      "topics": 16,
+      "arm": "handoff",
+      "correct": 5,
+      "status": "complete",
+      "capped": 0,
+      "n": 8,
+      "write": 0.09583697999999999,
+      "blockRounds": 9,
+      "summary": 0,
+      "compactions": 0,
+      "probe": 0.02431038,
+      "inputPerQuery": 25493.625,
+      "probeTools": 17,
+      "total": 0.12014735999999998,
+      "perCorrect": 0.024029471999999996,
+      "coldWrite": 0.22886609999999996,
+      "coldProbe": 0.06231869999999999,
+      "maxContext": 21887
+    },
+    {
+      "topics": 16,
+      "arm": "compact",
+      "correct": null,
+      "status": "unavailable",
+      "capped": 3,
+      "n": 0,
+      "write": 0.047332932,
+      "blockRounds": 6,
+      "summary": 0.110911836,
+      "compactions": 5,
+      "probe": 0,
+      "inputPerQuery": null,
+      "probeTools": 0,
+      "total": 0.158244768,
+      "perCorrect": null,
+      "coldWrite": 0.2561256,
+      "coldProbe": 0,
+      "maxContext": 50826
+    }
+  ],
+  "judge": 0.0008490000000000003,
+  "pilotCost": 0.38134349999999995,
+  "observations": [
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "6a1eabeb",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "184da446",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "0a995998",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "b5ef892d",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "gpt4_2655b836",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "gpt4_0b2f1d21",
+      "correct": false,
+      "abstained": true
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "5d3d2817",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 8,
+      "id": "dccbc061",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "6a1eabeb",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "184da446",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "b5ef892d",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "0a995998",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "gpt4_0b2f1d21",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "gpt4_2655b836",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "dccbc061",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "5d3d2817",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "6a1eabeb",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "184da446",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "b5ef892d",
+      "correct": false,
+      "abstained": true
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "0a995998",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "gpt4_2655b836",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "gpt4_0b2f1d21",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "5d3d2817",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 8,
+      "id": "dccbc061",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "6a1eabeb",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "184da446",
+      "correct": false,
+      "abstained": true
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "b5ef892d",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "0a995998",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "gpt4_2655b836",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "gpt4_0b2f1d21",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "5d3d2817",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "handoff",
+      "topics": 16,
+      "id": "dccbc061",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "6a1eabeb",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "184da446",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "b5ef892d",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "0a995998",
+      "correct": false,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "gpt4_2655b836",
+      "correct": false,
+      "abstained": true
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "gpt4_0b2f1d21",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "dccbc061",
+      "correct": true,
+      "abstained": false
+    },
+    {
+      "arm": "compact",
+      "topics": 8,
+      "id": "5d3d2817",
+      "correct": true,
+      "abstained": false
+    }
+  ],
+  "firstCompactAttempt": {
+    "meteredUSD": 0.211448964,
+    "missing": "Round 17 capped summary usage",
+    "status": "stopped"
+  },
+  "review": [
+    {
+      "arm": "gtd",
+      "topics": 16,
+      "id": "0a995998",
+      "correct": false,
+      "reason": "The response explicitly says two, then adds a sweater borrowed by a relative. The reference requires three items from stores."
+    }
+  ]
+}

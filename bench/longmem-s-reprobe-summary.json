@@ -1,0 +1,215 @@
+{
+  "scope": "gtd read-only probe and judge only",
+  "metrics": [
+    {
+      "arm": "gtd",
+      "correct": 8,
+      "calls": 30,
+      "input": 21165,
+      "cache": 22912,
+      "output": 2218,
+      "cny": 0.03049524,
+      "write": 0,
+      "summary": 0,
+      "probe": 0.03049524,
+      "tools": 35,
+      "cnyPerCorrect": 0.003811905
+    }
+  ],
+  "judge": {
+    "calls": 10,
+    "input": 1899,
+    "cache": 128,
+    "output": 10,
+    "cny": 0.0019415599999999997
+  },
+  "total": 0.0324368,
+  "projected500": 1.6218400000000002,
+  "results": [
+    {
+      "arm": "gtd",
+      "index": 327,
+      "id": "gpt4_4edbafa2",
+      "type": "temporal-reasoning",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "show",
+        "search"
+      ],
+      "tasks": 38,
+      "calls": 3,
+      "input": 2076,
+      "cache": 1408,
+      "output": 200,
+      "cny": 0.00290416
+    },
+    {
+      "arm": "gtd",
+      "index": 57,
+      "id": "1faac195",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "show"
+      ],
+      "tasks": 45,
+      "calls": 3,
+      "input": 1288,
+      "cache": 1408,
+      "output": 120,
+      "cny": 0.00179616
+    },
+    {
+      "arm": "gtd",
+      "index": 12,
+      "id": "c960da58",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search"
+      ],
+      "tasks": 45,
+      "calls": 2,
+      "input": 509,
+      "cache": 768,
+      "output": 91,
+      "cny": 0.0008883599999999999
+    },
+    {
+      "arm": "gtd",
+      "index": 379,
+      "id": "031748ae",
+      "type": "knowledge-update",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "show"
+      ],
+      "tasks": 44,
+      "calls": 3,
+      "input": 1272,
+      "cache": 1664,
+      "output": 178,
+      "cny": 0.0020172799999999998
+    },
+    {
+      "arm": "gtd",
+      "index": 140,
+      "id": "caf03d32",
+      "type": "single-session-preference",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "show"
+      ],
+      "tasks": 50,
+      "calls": 3,
+      "input": 1713,
+      "cache": 2048,
+      "output": 398,
+      "cny": 0.00334596
+    },
+    {
+      "arm": "gtd",
+      "index": 125,
+      "id": "81507db6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "search",
+        "search",
+        "show"
+      ],
+      "tasks": 46,
+      "calls": 3,
+      "input": 3219,
+      "cache": 1536,
+      "output": 193,
+      "cny": 0.00402172
+    },
+    {
+      "arm": "gtd",
+      "index": 114,
+      "id": "gpt4_e05b82a6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "search",
+        "search",
+        "show",
+        "show",
+        "show"
+      ],
+      "tasks": 46,
+      "calls": 3,
+      "input": 2281,
+      "cache": 1792,
+      "output": 278,
+      "cny": 0.00342884
+    },
+    {
+      "arm": "gtd",
+      "index": 71,
+      "id": "6d550036",
+      "type": "multi-session",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "search",
+        "search",
+        "show",
+        "show",
+        "search",
+        "search"
+      ],
+      "tasks": 44,
+      "calls": 5,
+      "input": 5191,
+      "cache": 8448,
+      "output": 446,
+      "cny": 0.0071439599999999995
+    },
+    {
+      "arm": "gtd",
+      "index": 377,
+      "id": "a1eacc2a",
+      "type": "knowledge-update",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "show"
+      ],
+      "tasks": 43,
+      "calls": 3,
+      "input": 2826,
+      "cache": 3072,
+      "output": 218,
+      "cny": 0.0037594399999999997
+    },
+    {
+      "arm": "gtd",
+      "index": 52,
+      "id": "8e9d538c",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search"
+      ],
+      "tasks": 47,
+      "calls": 2,
+      "input": 790,
+      "cache": 768,
+      "output": 96,
+      "cny": 0.00118936
+    }
+  ]
+}

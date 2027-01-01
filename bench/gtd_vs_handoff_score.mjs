@@ -4,7 +4,7 @@
  *   - Exact match
  *   - Unit-insensitive numeric + token coverage
  *   - Optional blind LongMemEval LLM judge (`--judge`, caches verdicts in `judge_cache.json`)
- *   - Exact two-sided McNemar p-value + paired bootstrap 95% CI (10,000 resamples)
+ *   - Batch-clustered paired bootstrap 95% CI (10,000 resamples)
  *   - Cost per correct answer ($/correct)
  */
 
@@ -71,20 +71,6 @@ function matchHeuristic(gold, pred, metric) {
     const gt = tokens(g);
     return gt.length > 0 && gt.every((t) => got.has(t));
   });
-}
-
-// Exact two-sided McNemar test via binomial CDF
-function mcnemarExactP(b, c) {
-  const n = b + c;
-  if (n === 0) return 1.0;
-  const k = Math.min(b, c);
-  let prob = 0;
-  let comb = 1;
-  for (let i = 0; i <= k; i++) {
-    if (i > 0) comb = (comb * (n - i + 1)) / i;
-    prob += comb * Math.pow(0.5, n);
-  }
-  return Math.min(1.0, 2 * prob);
 }
 
 function pairedBootstrapCI(diffs, iters = 10000) {
@@ -203,7 +189,7 @@ if (useJudge) {
   writeFileSync(cachePath, JSON.stringify(cache, null, 2));
 }
 
-console.log(`Loaded ${batchDirs.length} batch run(s), ${rows.length} unseen cases from ${dir}`);
+console.log(`Loaded ${batchDirs.length} batch run(s), ${rows.length} paired evaluations from ${dir}`);
 console.log(
   `Avg artifacts: gtdTasks=${(totalGtdTasks / batchDirs.length).toFixed(1)}/batch, handoffChars=${Math.round(totalHandoffChars / batchDirs.length)}/batch\n`,
 );
@@ -242,11 +228,20 @@ for (const metric of metrics) {
     if (h > g) hOnly++;
     return g - h;
   });
-  const pVal = mcnemarExactP(gOnly, hOnly);
-  const [lo, hi] = pairedBootstrapCI(diffs);
-  console.log(
-    `Paired (gtd vs handoff): gtdOnly=${gOnly}, handoffOnly=${hOnly}, McNemar p=${pVal.toFixed(4)}, 95% CI=[${(lo * 100).toFixed(1)}%, ${(hi * 100).toFixed(1)}%]\n`,
-  );
+  // All probes in a workspace share notes. Keep repeated runs of the
+  // same batch together and give each independent batch equal weight.
+  const batches = new Map();
+  rows.forEach((row, i) => {
+    const key = row.batchDir.replace(/_r\d+$/, "");
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push(diffs[i]);
+  });
+  const means = [...batches.values()].map(xs => xs.reduce((a,b) => a+b,0) / xs.length);
+  console.log(`Paired: gtdOnly=${gOnly}, handoffOnly=${hOnly}, batches=${means.length}`);
+  if (means.length >= 2) {
+    const [lo, hi] = pairedBootstrapCI(means);
+    console.log(`Batch-weighted mean delta=${(100 * means.reduce((a,b) => a+b,0) / means.length).toFixed(1)} pp, cluster bootstrap 95% CI=[${(lo*100).toFixed(1)}, ${(hi*100).toFixed(1)}] pp`);
+  }
   if (metric === (useJudge ? "llm_judge" : "coverage_num")) {
     primaryScores.gtd = rows.filter((r) => evalRow(r, "gtd")).length;
     primaryScores.handoff = rows.filter((r) => evalRow(r, "handoff")).length;

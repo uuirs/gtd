@@ -1,0 +1,482 @@
+{
+  "metrics": [
+    {
+      "arm": "gtd",
+      "correct": 1,
+      "calls": 1630,
+      "input": 1793556,
+      "cache": 4436480,
+      "output": 291664,
+      "cny": 3.0489416000000027,
+      "write": 3.0440062400000034,
+      "summary": 0,
+      "probe": 0.00493536,
+      "tools": 1212,
+      "cnyPerCorrect": 3.0489416000000027
+    },
+    {
+      "arm": "handoff",
+      "correct": 3,
+      "calls": 1418,
+      "input": 2812760,
+      "cache": 5982336,
+      "output": 394739,
+      "cny": 4.51136272,
+      "write": 4.45140272,
+      "summary": 0,
+      "probe": 0.05996000000000001,
+      "tools": 947,
+      "cnyPerCorrect": 1.5037875733333335
+    },
+    {
+      "arm": "compact",
+      "correct": 6,
+      "calls": 547,
+      "input": 3156935,
+      "cache": 6538880,
+      "output": 298550,
+      "cny": 4.4819125999999985,
+      "write": 2.056277519999999,
+      "summary": 2.3906289199999997,
+      "probe": 0.03500616,
+      "tools": 0,
+      "cnyPerCorrect": 0.7469854333333331
+    }
+  ],
+  "judge": {
+    "calls": 30,
+    "input": 5155,
+    "cache": 256,
+    "output": 30,
+    "cny": 0.005280119999999999
+  },
+  "total": 12.047497040000007,
+  "projected500": 602.3748520000004,
+  "results": [
+    {
+      "arm": "gtd",
+      "index": 327,
+      "id": "gpt4_4edbafa2",
+      "type": "temporal-reasoning",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 38,
+      "calls": 171,
+      "input": 170541,
+      "cache": 527488,
+      "output": 26363,
+      "cny": 0.2865427599999999
+    },
+    {
+      "arm": "gtd",
+      "index": 57,
+      "id": "1faac195",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "search",
+        "search",
+        "show"
+      ],
+      "tasks": 45,
+      "calls": 142,
+      "input": 162997,
+      "cache": 342400,
+      "output": 26579,
+      "cny": 0.2761610000000001
+    },
+    {
+      "arm": "gtd",
+      "index": 12,
+      "id": "c960da58",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 45,
+      "calls": 170,
+      "input": 186259,
+      "cache": 493056,
+      "output": 33613,
+      "cny": 0.33057211999999997
+    },
+    {
+      "arm": "gtd",
+      "index": 379,
+      "id": "031748ae",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 44,
+      "calls": 154,
+      "input": 169023,
+      "cache": 397440,
+      "output": 24946,
+      "cny": 0.2767558
+    },
+    {
+      "arm": "gtd",
+      "index": 140,
+      "id": "caf03d32",
+      "type": "single-session-preference",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 50,
+      "calls": 173,
+      "input": 188095,
+      "cache": 437888,
+      "output": 31891,
+      "cny": 0.32441675999999997
+    },
+    {
+      "arm": "gtd",
+      "index": 125,
+      "id": "81507db6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 46,
+      "calls": 165,
+      "input": 191567,
+      "cache": 435584,
+      "output": 34304,
+      "cny": 0.33749468
+    },
+    {
+      "arm": "gtd",
+      "index": 114,
+      "id": "gpt4_e05b82a6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 46,
+      "calls": 185,
+      "input": 189969,
+      "cache": 567680,
+      "output": 30164,
+      "cny": 0.3219786000000001
+    },
+    {
+      "arm": "gtd",
+      "index": 71,
+      "id": "6d550036",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 44,
+      "calls": 158,
+      "input": 168099,
+      "cache": 383232,
+      "output": 27100,
+      "cny": 0.28416364000000016
+    },
+    {
+      "arm": "gtd",
+      "index": 377,
+      "id": "a1eacc2a",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 43,
+      "calls": 160,
+      "input": 184572,
+      "cache": 474496,
+      "output": 30934,
+      "cny": 0.31779791999999996
+    },
+    {
+      "arm": "gtd",
+      "index": 52,
+      "id": "8e9d538c",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [],
+      "tasks": 47,
+      "calls": 152,
+      "input": 182434,
+      "cache": 377216,
+      "output": 25770,
+      "cny": 0.29305831999999993
+    },
+    {
+      "arm": "handoff",
+      "index": 327,
+      "id": "gpt4_4edbafa2",
+      "type": "temporal-reasoning",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 129,
+      "input": 319182,
+      "cache": 662016,
+      "output": 37329,
+      "cny": 0.48173832000000016
+    },
+    {
+      "arm": "handoff",
+      "index": 57,
+      "id": "1faac195",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 130,
+      "input": 214424,
+      "cache": 437632,
+      "output": 38957,
+      "cny": 0.37900464000000006
+    },
+    {
+      "arm": "handoff",
+      "index": 12,
+      "id": "c960da58",
+      "type": "single-session-user",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 140,
+      "input": 261374,
+      "cache": 532224,
+      "output": 40371,
+      "cny": 0.4335024799999997
+    },
+    {
+      "arm": "handoff",
+      "index": 379,
+      "id": "031748ae",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 134,
+      "input": 209151,
+      "cache": 451328,
+      "output": 37745,
+      "cny": 0.3691575599999999
+    },
+    {
+      "arm": "handoff",
+      "index": 140,
+      "id": "caf03d32",
+      "type": "single-session-preference",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 158,
+      "input": 362935,
+      "cache": 741120,
+      "output": 45867,
+      "cny": 0.5612253999999999
+    },
+    {
+      "arm": "handoff",
+      "index": 125,
+      "id": "81507db6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "calls": 150,
+      "input": 328899,
+      "cache": 607488,
+      "output": 37374,
+      "cny": 0.4905447599999998
+    },
+    {
+      "arm": "handoff",
+      "index": 114,
+      "id": "gpt4_e05b82a6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 138,
+      "input": 198460,
+      "cache": 531328,
+      "output": 38582,
+      "cny": 0.36341455999999994
+    },
+    {
+      "arm": "handoff",
+      "index": 71,
+      "id": "6d550036",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 142,
+      "input": 238430,
+      "cache": 501504,
+      "output": 37070,
+      "cny": 0.39674008000000005
+    },
+    {
+      "arm": "handoff",
+      "index": 377,
+      "id": "a1eacc2a",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 144,
+      "input": 387197,
+      "cache": 898816,
+      "output": 38927,
+      "cny": 0.56088132
+    },
+    {
+      "arm": "handoff",
+      "index": 52,
+      "id": "8e9d538c",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [
+        "read"
+      ],
+      "calls": 153,
+      "input": 292708,
+      "cache": 618880,
+      "output": 42517,
+      "cny": 0.4751535999999999
+    },
+    {
+      "arm": "compact",
+      "index": 327,
+      "id": "gpt4_4edbafa2",
+      "type": "temporal-reasoning",
+      "ok": true,
+      "probeTools": [],
+      "calls": 49,
+      "input": 317582,
+      "cache": 567168,
+      "output": 28843,
+      "cny": 0.44429735999999986
+    },
+    {
+      "arm": "compact",
+      "index": 57,
+      "id": "1faac195",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [],
+      "calls": 54,
+      "input": 319561,
+      "cache": 624256,
+      "output": 35606,
+      "cny": 0.47447012
+    },
+    {
+      "arm": "compact",
+      "index": 12,
+      "id": "c960da58",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [],
+      "calls": 55,
+      "input": 345995,
+      "cache": 620416,
+      "output": 34916,
+      "cny": 0.49806732
+    },
+    {
+      "arm": "compact",
+      "index": 379,
+      "id": "031748ae",
+      "type": "knowledge-update",
+      "ok": false,
+      "probeTools": [],
+      "calls": 55,
+      "input": 321352,
+      "cache": 685184,
+      "output": 36304,
+      "cny": 0.48027168
+    },
+    {
+      "arm": "compact",
+      "index": 140,
+      "id": "caf03d32",
+      "type": "single-session-preference",
+      "ok": true,
+      "probeTools": [],
+      "calls": 60,
+      "input": 321695,
+      "cache": 763648,
+      "output": 37902,
+      "cny": 0.48857596
+    },
+    {
+      "arm": "compact",
+      "index": 125,
+      "id": "81507db6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "calls": 58,
+      "input": 315558,
+      "cache": 704768,
+      "output": 31248,
+      "cny": 0.4546453599999999
+    },
+    {
+      "arm": "compact",
+      "index": 114,
+      "id": "gpt4_e05b82a6",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "calls": 54,
+      "input": 314371,
+      "cache": 613376,
+      "output": 26582,
+      "cny": 0.43296652
+    },
+    {
+      "arm": "compact",
+      "index": 71,
+      "id": "6d550036",
+      "type": "multi-session",
+      "ok": false,
+      "probeTools": [],
+      "calls": 54,
+      "input": 272669,
+      "cache": 649728,
+      "output": 17688,
+      "cny": 0.35641556
+    },
+    {
+      "arm": "compact",
+      "index": 377,
+      "id": "a1eacc2a",
+      "type": "knowledge-update",
+      "ok": true,
+      "probeTools": [],
+      "calls": 52,
+      "input": 311674,
+      "cache": 605568,
+      "output": 22955,
+      "cny": 0.41560536
+    },
+    {
+      "arm": "compact",
+      "index": 52,
+      "id": "8e9d538c",
+      "type": "single-session-user",
+      "ok": true,
+      "probeTools": [],
+      "calls": 56,
+      "input": 316478,
+      "cache": 704768,
+      "output": 26506,
+      "cny": 0.43659736000000005
+    }
+  ]
+}

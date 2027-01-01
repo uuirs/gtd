@@ -156,28 +156,7 @@ function loadOrCreateManifest(ds, outDir) {
   return manifest;
 }
 
-function buildSchedule(cases) {
-  // Spread all sessions of the 8 cases across rounds so multi-session/update cases span early & late rounds.
-  const maxSessions = Math.max(...cases.map((c) => c.haystack_sessions.length));
-  const rounds = [];
-  // Early pass (4 rounds, 2 cases' session 0 each)
-  for (let r = 0; r < 4; r++) {
-    rounds.push([
-      { item: cases[r * 2], sIdx: 0 },
-      { item: cases[r * 2 + 1], sIdx: 0 },
-    ]);
-  }
-  // Subsequent sessions (sIdx 1..maxSessions-1)
-  for (let s = 1; s < maxSessions; s++) {
-    const pending = cases
-      .filter((c) => c.haystack_sessions.length > s)
-      .map((item) => ({ item, sIdx: s }));
-    for (let i = 0; i < pending.length; i += 2) {
-      rounds.push(pending.slice(i, i + 2));
-    }
-  }
-  return rounds;
-}
+import { buildSchedule } from "./schedule.mjs";
 
 function formatConversation({ item, sIdx }) {
   const date = item.haystack_dates?.[sIdx] ?? "unknown-date";
@@ -232,6 +211,7 @@ execFileSync(GTD_BIN, ["init", "--dir", "--name", "notes"], { cwd: gtdWs, env: g
 const gtdSystemPrompt =
   "You maintain persistent topic notes using the `gtd` tool. Commands:\n" +
   "- `[\"tasks\"]`: list active tasks (IDs and titles)\n" +
+  "- `[\"search\", \"<terms>\"]`: ranked search, optional --grep, --all, --history\n" +
   "- `[\"ask\", \"<title>\", \"--body\", \"<text>\"]` (or `\"--stdin\"`): create a new topic task\n" +
   "- `[\"show\", \"<id>\"]`: show current revised content + subsequent progress\n" +
   "- `[\"show\", \"<id>\", \"--content\"]`: print unified current content\n" +
@@ -278,6 +258,8 @@ function makeGtdTool(logArr) {
       const args = Array.isArray(params.args) ? params.args.map(String) : [];
       const stdin = typeof params.stdin === "string" ? params.stdin : undefined;
       try {
+        if (logArr === toolLog.probe_gtd && (!["tasks", "show", "search"].includes(args[0]) ||
+            args.some(a => a.startsWith("--export")))) throw Error("Read-only probe");
         const out = execFileSync(GTD_BIN, args, {
           cwd: gtdWs,
           env: gtdEnv,

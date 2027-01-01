@@ -22,9 +22,7 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 ## Receipts
 
-At 8 topics per workspace (160 paired LongMemEval Oracle evaluations), `HANDOFF.md` stays around ~25 KB and matches `gtd` on accuracy (84.4% vs 81.3%, `p = 0.50`), while `gtd` costs **19.9% less** (cheaper in 18 of 20 batches, `p = 0.0004`).
-
-Once histories grow to real multi-session length (**LongMemEval-S**, 39–61 sessions per episode, 50-case stratified sample, **48 paired completions**; same `deepseek-flash` model, same transcripts, symmetric retrieval prompts on `gtd` and `HANDOFF.md`), a single mutable file hits a hard trade-off:
+On long multi-session histories (**LongMemEval-S**, 39–61 sessions per episode, 50-case stratified sample, **48 paired completions**; same `deepseek-flash` model, same transcripts, symmetric retrieval prompts on `gtd` and `HANDOFF.md`), a single mutable file hits a hard trade-off:
 
 | | `gtd` | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
 | :--- | ---: | ---: | ---: | ---: |

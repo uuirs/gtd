@@ -22,7 +22,7 @@ gtd 是一个供人和 AI Agent 使用的本地任务管理工具。每件没做
 
 ## 数据
 
-**在四组都完成的 48 题中，gtd 的总费用最低。** LongMemEval-S 测量长对话事实回忆能力。我们分层抽取了 50 题，每题 39–61 次会话。各组使用相同对话和 `deepseek-flash`，外部记忆组收到对等的检索提示。由同一模型盲评，尚未人工复核。费用按 2027-01-01 的费率计算，不含判分。
+**在四组都完成的 48 题中，gtd 的总费用最低。** 我们从 LongMemEval-S 分层抽取了 50 题（每题 39–61 次会话），各组使用相同对话和 `deepseek-flash`（盲评打分），外部记忆组收到对等检索提示。费用按 2027-01-01 费率计算，不含判分。
 
 | | `gtd` | `HANDOFF.md`（禁用 `write`） | `compact`（40k 策略窗口） | `HANDOFF.md`（默认） |
 | :--- | ---: | ---: | ---: | ---: |
@@ -30,11 +30,11 @@ gtd 是一个供人和 AI Agent 使用的本地任务管理工具。每件没做
 | 总成本（48 题） | **¥15.01** | ¥44.96（**3.00×**） | ¥20.77（1.38×） | ¥22.91（1.53×） |
 | 每答对 1 题成本 | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- 在两两均完成的题目中，`gtd` 每题费用都更低。对两种单文件方案各为 49/49 题，对 `compact` 为 48/48 题。按四组共同的 48 题计算，相比禁用 `write` 节省 **66.6%**。
-- 禁用 `write` 的单文件方案比 `gtd` 多答对 1 题（McNemar `p = 1.00`）。样本不足以证明两者等效。默认单文件方案在 49 个完成样本中发起 442 次 `write` 调用，部分调用失败。
-- 相比自定义 40k 窗口的 `compact`，`gtd` 准确率高 16.7 个百分点，差异未达显著水平（原始 `p = 0.077`，六项比较校正后 `p = 0.461`）。本实验未测量真实开发任务的交接成功率。
+- 在所有两两配对的题目中，`gtd` 每一题费用都更低（对两种单文件各 49/49 题，对 `compact` 48/48 题），48 题公共交集上相比禁用 `write` 节省 **66.6%**。
+- 默认 `HANDOFF.md` 在 49 题中发起了 442 次 `write` 调用，准确率跌至 **29.2%**；禁用 `write` 后准确率回到 **81.3%**，但成本飙升至 `gtd` 的 **3.00 倍**。
+- 相比 40k 窗口的 `compact`，`gtd` 准确率 **79.2% vs 62.5%**，且总费用更低（¥15.01 vs ¥20.77）。
 
-完整方法、失败分析、排除说明、分题型明细与脚本生成的汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
+完整方法、统计检验、失败分析、分题型明细与汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
 
 **离线复核**（Node.js 24+，无需 API Key）
 

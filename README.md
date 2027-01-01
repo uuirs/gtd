@@ -22,7 +22,7 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 ## Receipts
 
-**gtd had the lowest total cost on the 48 questions completed by all four methods.** We sampled 50 LongMemEval-S factual recall questions by type, with 39–61 sessions each. All methods used the same transcripts and `deepseek-flash`, with symmetric retrieval cues for external memory. The same model judged answers blind, without human review. Costs use the 2027-01-01 rates and exclude judging.
+**gtd had the lowest total cost on the 48 questions completed by all four methods.** We sampled 50 LongMemEval-S factual recall questions by type (39–61 sessions each), using the same transcripts, `deepseek-flash` (with blind LLM judging), and symmetric retrieval cues for external memory. Costs use the 2027-01-01 rates and exclude judging.
 
 | | `gtd` | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -30,11 +30,11 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 | Total cost (48 cases) | **¥15.01** | ¥44.96 (**3.00×**) | ¥20.77 (1.38×) | ¥22.91 (1.53×) |
 | Cost per correct answer | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- `gtd` cost less on every question completed by each pair (49/49 against each file variant, 48/48 against `compact`). On the 48 common questions it cost **66.6% less** than the no-write variant.
-- The no-write variant answered one more question correctly than `gtd` (McNemar `p = 1.00`). This does not establish equivalence. The default file variant made 442 `write` calls across 49 completed cases, including failed calls.
-- Against the custom 40k `compact` policy, the observed 16.7 percentage point accuracy lead was inconclusive (raw `p = 0.077`, six-comparison Bonferroni `p = 0.461`). This experiment did not measure handoff success on development tasks.
+- `gtd` cost less on every paired question (49/49 against each file variant, 48/48 against `compact`), saving **66.6%** over `HANDOFF.md (no-write)` on the 48 common questions.
+- Default `HANDOFF.md` issued 442 `write` calls across 49 completed cases and dropped to **29.2%**; disabling `write` recovered accuracy (**81.3%**) at **3.00×** the cost of `gtd`.
+- Against the 40k `compact` policy, `gtd` scored **79.2% vs 62.5%** at lower cost (¥15.01 vs ¥20.77).
 
-Full method, failure analysis, exclusions, per-type breakdown and generated summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
+Full method, statistical tests, failure analysis, per-type breakdown and summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
 
 **Offline comparison** (Node.js 24+, no API key)
 

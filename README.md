@@ -63,6 +63,7 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 
 ## What a task gives you that a note can't
 
+- **Atomic claims and file locks.** Concurrent agents in the same project or across linked worktrees serialize through OS file locks and atomic file writes. If multiple sessions run `gtd update <id> --start` on the same task, only one claims it; a crashed process releases its lock automatically.
 - **Staleness checks.** In Git projects, each update records commit, branch and working tree state. `show` lists the commits and files that changed since, so the next agent re-checks old findings instead of trusting them.
 - **Revisions without amnesia.** Rewrite the checklist and the latest version comes first. `show --all` still has the original request, every revision and the evidence behind each one.
 - **Search across everything you've ever closed.** `gtd search "login timeout" --all --history` uses BM25 ranking in English and Chinese, or `--grep` for an exact `ERR_TIMEOUT`. `--all` adds closed tasks and `--history` adds superseded revisions. It runs in about 85 ms over 1,000 tasks.

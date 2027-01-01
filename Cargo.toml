@@ -16,6 +16,7 @@ include = [
     "README.zh-CN.md",
     "AGENTS.md",
     "DESIGN.md",
+    "docs/BENCHMARKS.md",
     "docs/DESIGN.md",
     "docs/INVARIANTS.md",
     "src/**/*",

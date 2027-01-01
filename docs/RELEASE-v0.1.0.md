@@ -20,6 +20,15 @@ Revise a single checklist item or rewrite the plan. The next session sees the la
 
 ## Get v0.1.0
 
+Homebrew uses this repository as a tap.
+
+```sh
+brew tap uuirs/gtd https://github.com/uuirs/gtd.git
+brew install uuirs/gtd/gtd
+```
+
+Or install with Cargo.
+
 ```sh
 cargo install gtd --version 0.1.0 --locked
 ```

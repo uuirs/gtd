@@ -24,6 +24,6 @@ First release of gtd, a task manager that helps people and AI agents hand off wo
 
 ### Distribution
 
-Prebuilt binaries cover macOS ARM64, Linux x86_64 (musl) and Linux ARM64 (GNU). Each archive has a SHA-256 checksum.
+Homebrew users can install from the project tap. Prebuilt binaries cover macOS ARM64, Linux x86_64 (musl) and Linux ARM64 (GNU). Each archive has a SHA-256 checksum.
 
 Users of the experimental repo ID format need a fresh workspace. Set `GTD_ROOT` to a new directory to preserve the previous data.

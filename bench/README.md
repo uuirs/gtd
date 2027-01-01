@@ -6,7 +6,9 @@ Self-contained runbook for reproducing the 50-case stratified LongMemEval-S benc
 
 | File | Purpose |
 | :--- | :--- |
-| `reproduce_longmem_s.sh` | One-command wrapper: preflight checks, pinned dataset download + SHA-256 verification, 50-case 3-arm run, and blind judge scoring. |
+| `compare.mjs`, `stats.mjs` | Offline four-way comparison and exact paired tests. |
+| `tariff.json`, `tariff.mjs` | Historical rates, preflight checks and cost accounting. |
+| `reproduce_longmem_s.sh` | One-command wrapper: preflight checks, pinned dataset download + SHA-256 verification, three-arm or no-write run, and blind judge scoring. |
 | `longmem_s.mjs` | Orchestrator for `pilot-10` and `stratified-50` samples, concurrency control, `--resume`, and `--skip-failed`. |
 | `memory_pilot.mjs` | Single-episode runner for `gtd`, `handoff` (default or `--handoff-no-write`), and `compact` (Pi 40k policy window). |
 | `longmem_s_score.mjs` | Blind DeepSeek Flash scorer using upstream `evaluate_qa.py` templates; computes paired metrics, per-type breakdown, McNemar + Bonferroni tests, `failuresAsWrong` sensitivity, and `HANDOFF.md` diagnostics. |
@@ -37,7 +39,7 @@ Verify these before starting:
      export PI_MODULE="/absolute/path/to/@earendil-works/pi-coding-agent/dist/index.js"
      ```
 3. **`gtd` binary**:
-   - `reproduce_longmem_s.sh` automatically runs `cargo build --release` and uses `./target/release/gtd`.
+   - `reproduce_longmem_s.sh` reads the executable path from Cargo’s release build JSON, including custom target directories.
    - To use a prebuilt binary without Cargo, set:
      ```sh
      export GTD_BIN="$(command -v gtd)"
@@ -79,9 +81,23 @@ Run all commands from the repository root.
 ### Step 1: Zero-cost sanity check
 
 ```sh
-node --test bench/schedule.test.mjs
+node bench/compare.mjs
+node bench/compare.mjs --json
+node --test bench/*.test.mjs
 ./bench/reproduce_longmem_s.sh --dry
 ```
+
+Only Node.js 24+ and the two published reports are needed for comparison. The dry run may download pinned files. It skips the tariff, Pi and build checks.
+
+### Preflight before either paid run
+
+```sh
+./bench/reproduce_longmem_s.sh --check
+```
+
+This checks the Beijing calendar date (UTC+8), Pi module path, binary version, data and sample without contacting the model. It does not test credentials. The [bundled rates](tariff.json) cover 2027-01-01 only. For other dates export `GTD_TARIFF_FILE=/absolute/path/to/rates.json` using the same date-keyed format. Supply verified CNY per million uncached input, cache read and output tokens (`in`, `cache`, `out`) and a `source` for each date, including the next day if crossing midnight.
+
+Paid runs save rates in `<out>/tariff.json`. Conflicting rates for a date are rejected. The runner and judge check the date before requests. If a date is missing, add verified rates and resume. With cached votes, offline scoring preserves accuracy and token counts and prints `null` for affected CNY totals if rates are unavailable or cache writes are unpriced.
 
 ### Step 2: Run the 50-case 3-arm benchmark (`gtd`, `HANDOFF.md`, `compact`)
 
@@ -104,22 +120,17 @@ CONCURRENCY=4 ./bench/reproduce_longmem_s.sh bench/results/longmem-s-50-repro --
 Runs only the `handoff` arm with the `write` tool disabled (`read`/`grep`/`edit` only) on the exact same 50-case sample (~50 min at concurrency 4, ~¥46):
 
 ```sh
-node bench/longmem_s.mjs \
-  bench/datasets/longmemeval_s_cleaned.json \
-  bench/results/longmem-s-50-handoff-nowrite-repro \
-  --sample stratified-50 \
-  --arms handoff \
-  --probe-hint \
-  --handoff-no-write \
-  --no-early-stop \
-  --concurrency 4
-
-node bench/longmem_s_score.mjs \
-  bench/results/longmem-s-50-handoff-nowrite-repro \
-  bench/datasets/longmemeval_s_cleaned.json \
-  bench/datasets/evaluate_qa.py \
-  --judge --allow-partial
+./bench/reproduce_longmem_s.sh --handoff-no-write bench/results/longmem-s-50-handoff-nowrite-repro
 ```
+
+Compare your two reports offline with the main run first. Add `--json` for machine-readable output.
+
+```sh
+node bench/compare.mjs bench/results/longmem-s-50-repro/report.json \
+  bench/results/longmem-s-50-handoff-nowrite-repro/report.json
+```
+
+Accuracy, per-arm Wilson 95% intervals, costs and all six exact two-sided McNemar tests use the four-way intersection. Bonferroni adjusts across six tests. Cost wins count all paired questions with known costs, excluding ties from both win counts. The comparison checks question identities, versions and sample settings. Review tariff dates when comparing runs made on different days.
 
 ### Step 4: Re-score an existing output directory (zero extra API cost)
 
@@ -137,9 +148,7 @@ node bench/longmem_s_score.mjs \
 
 ## 5. Things to Watch Out For Later
 
-1. **Tariff date check in `longmem_s_score.mjs`**:
-   `longmem_s_score.mjs` looks up CNY per-million-token rates in its `TARIFF` table by Beijing date (`UTC+8`) and intentionally fails on unknown dates so stale holiday rates are not silently applied. When running on a new date, add that date's verified DeepSeek pricing entry to `TARIFF` in `bench/longmem_s_score.mjs`. Raw Pi USD totals (`totalUsdAll`) are always recorded alongside CNY.
-2. **Provider `content_filter` exits (exit code `2`)**:
+1. **Provider `content_filter` exits (exit code `2`)**:
    On DeepSeek, `#44` (`001be529`, distractor session 34) and `#492` (`16c90bf4`, `compact` summarization) trigger `Provider finish_reason: content_filter`. `longmem_s.mjs` logs these to `<out>/failures.jsonl`, continues running all other cases, and exits with status `2`. `reproduce_longmem_s.sh` treats exit code `2` as expected partial completion and scores with `--allow-partial` (reporting both paired metrics and `failuresAsWrong` sensitivity).
-3. **Never reuse an output directory across different flags**:
+2. **Never reuse an output directory across different flags**:
    `memory_pilot.mjs` asserts `config.json` equality on `--resume` to prevent mixing incompatible runs. Use a fresh output directory when changing flags.

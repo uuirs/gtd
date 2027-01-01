@@ -16,13 +16,13 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 **Compaction is a summary written by someone who doesn't know the next question.** It runs when the window fills, not when the work reaches a good stopping point. It compresses everything into one blob, so finished work and open work blur together. And it only lives inside the session that produced it.
 
-**`HANDOFF.md` is a diary, not a work queue.** Three sessions cover a compiler bug, a layout issue and a plugin. The compiler fix is done, the layout needs one more check, the plugin is still open, buried under days of notes. The next reader has to guess which entries still apply—and over long histories, agents trying to keep one mutable file concise end up rewriting it from scratch and silently dropping older facts (in our 50-case LongMemEval-S run, 43 of 49 final files stayed under 50 KB via 442 whole-file rewrites, yet accuracy collapsed to 29.2%).
+**`HANDOFF.md` is a diary, not a work queue.** Three sessions cover a compiler bug, a layout issue and a plugin. The compiler fix is done, the layout needs one more check, the plugin is still open, buried under days of notes. The next reader has to guess which entries still apply.
 
 **Unfinished work already has a shape: a task.** It has an owner, a status, a history and a definition of done. gtd stores exactly that, outside your repo, one task at a time, so the next agent reads the 3 KB it needs instead of the 25 KB you happened to write.
 
 ## Receipts
 
-On long multi-session histories (**LongMemEval-S**, 39–61 sessions per episode, 50-case stratified sample, **48 paired completions**; same `deepseek-flash` model, same transcripts, symmetric retrieval prompts on `gtd` and `HANDOFF.md`), a single mutable file hits a hard trade-off:
+**gtd had the lowest total cost on the 48 questions completed by all four methods.** We sampled 50 LongMemEval-S factual recall questions by type, with 39–61 sessions each. All methods used the same transcripts and `deepseek-flash`, with symmetric retrieval cues for external memory. The same model judged answers blind, without human review. Costs use the 2027-01-01 rates and exclude judging.
 
 | | `gtd` | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -30,20 +30,20 @@ On long multi-session histories (**LongMemEval-S**, 39–61 sessions per episode
 | Total cost (48 cases) | **¥15.01** | ¥44.96 (**3.00×**) | ¥20.77 (1.38×) | ¥22.91 (1.53×) |
 | Cost per correct answer | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- Default `HANDOFF.md` (`read/edit/write/grep`) collapses to **29.2%** through blind whole-file overwrites (McNemar `p = 0.000019`).
-- Disabling `write` (`HANDOFF.md no-write`) saves accuracy—matching `gtd` (**81.3% vs 79.2%**, McNemar `p = 1.00`)—but every file bloats past 50 KB (median **110.5 KB**), pushing cost to **3.00× `gtd`** (`gtd` is cheaper in **49 of 49** cases, saving **66.6%**).
-- Against `compact`, `gtd` leads by +16.7 pp at lower cost (¥15.01 vs ¥20.77), though the accuracy gap is not statistically significant after multiple-comparison correction (paired `p = 0.077`, Bonferroni `p = 0.23`). `gtd` also provides lifecycle guarantees that a markdown file or session summary cannot: atomic start/release, cross-project replies, Git anchors and an append-only audit trail *(not measured by this benchmark)*.
+- `gtd` cost less on every question completed by each pair (49/49 against each file variant, 48/48 against `compact`). On the 48 common questions it cost **66.6% less** than the no-write variant.
+- The no-write variant answered one more question correctly than `gtd` (McNemar `p = 1.00`). This does not establish equivalence. The default file variant made 442 `write` calls across 49 completed cases, including failed calls.
+- Against the custom 40k `compact` policy, the observed 16.7 percentage point accuracy lead was inconclusive (raw `p = 0.077`, six-comparison Bonferroni `p = 0.461`). This experiment did not measure handoff success on development tasks.
 
 Full method, failure analysis, exclusions, per-type breakdown and generated summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
 
-**Reproduce & help us debug:**
+**Offline comparison** (Node.js 24+, no API key)
 
 ```sh
-./bench/reproduce_longmem_s.sh --dry                              # Verify dataset & 50-case sample (no API calls)
-./bench/reproduce_longmem_s.sh bench/results/longmem-s-50-repro   # Run full 50-case benchmark + blind judge
+node bench/compare.mjs                  # Compare all four methods from the published reports
+./bench/reproduce_longmem_s.sh --dry    # Download data if needed, verify hashes and check sampling
 ```
 
-Benchmarks are easy to get subtly wrong. All harnesses, prompts, manifests and per-question summaries live in [`bench/`](bench/)—**we actively welcome debugging, audits, issues and PRs** if you spot a flaw or a fairer baseline.
+See the [runbook](bench/README.md) for pricing checks, the two paid runs and offline scoring. We welcome audits and suggestions for stronger baselines.
 
 ## Thirty seconds
 

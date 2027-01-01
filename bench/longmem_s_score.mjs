@@ -1,3 +1,5 @@
+import { mcnemarExact } from "./stats.mjs";
+import { charge, loadRates, requireRate, snapshotRates } from "./tariff.mjs";
 // Original LongMemEval_S scorer. Uses the upstream rubric templates with a
 // blind DeepSeek Flash judge. Official GPT-4o scores are not interchangeable.
 import assert from "node:assert/strict";
@@ -34,34 +36,18 @@ const all = questions.flatMap(({ index }) =>
   lines(index, "usage.jsonl").map((r) => ({ ...r, index })),
 );
 
-const TARIFF = {
-  "2027-01-01": {
-    in: 1,
-    cache: 0.02,
-    out: 4,
-    source:
-      "DeepSeek API 2027-01-01 holiday pricing (https://api-docs.deepseek.com/quick_start/pricing)",
-  },
-};
-
-function cost(r) {
-  const day = new Date(Date.parse(r.at) + 8 * 3600000)
-    .toISOString()
-    .slice(0, 10);
-  const t = TARIFF[day];
-  assert(
-    t,
-    `Unknown tariff date ${day}; add verified pricing to TARIFF in longmem_s_score.mjs`,
-  );
-  assert.equal(r.cacheWrite, 0);
-  return (r.input * t.in + r.cacheRead * t.cache + r.output * t.out) / 1e6;
-}
-
-const sum = (xs, fn) => xs.reduce((s, x) => s + fn(x), 0);
+const TARIFF = loadRates(directory);
+const cost = (row) => charge(TARIFF, row);
+// A missing rate invalidates the cost of the affected group, never its score.
+const sum = (xs, fn) =>
+  xs.reduce((total, row) => {
+    const value = fn(row);
+    return total == null || value == null ? null : total + value;
+  }, 0);
 const reprobe = mode === "--judge-reprobe" || mode === "--judge-handoff";
 const arms = reprobe
   ? [mode === "--judge-handoff" ? "handoff" : "gtd"]
-  : sampleMeta.arms ?? ["gtd", "handoff", "compact"];
+  : (sampleMeta.arms ?? ["gtd", "handoff", "compact"]);
 
 const usage = (rows) => ({
   calls: rows.length,
@@ -176,6 +162,8 @@ const todo = [...new Map(tasks.map((t) => [t.key, t])).values()]
   .sort((a, b) => a.key.localeCompare(b.key));
 if (todo.length) {
   assert(reprobe || mode === "--judge", "Pass --judge for paid scoring");
+  requireRate(TARIFF);
+  snapshotRates(directory, TARIFF);
   const pi = await import(
     process.env.PI_MODULE ||
       "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/index.js"
@@ -183,6 +171,7 @@ if (todo.length) {
   const runtime = await pi.ModelRuntime.create();
   const model = runtime.getModel("deepseek", "deepseek-flash");
   for (const { key, prompt } of todo) {
+    requireRate(TARIFF);
     const reply = await runtime.completeSimple(
       model,
       { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
@@ -209,25 +198,6 @@ if (todo.length) {
   }
 }
 
-function binom(n, k) {
-  let res = 1n;
-  for (let i = 1n; i <= BigInt(k); i++) {
-    res = (res * BigInt(n - Number(i) + 1)) / i;
-  }
-  return res;
-}
-function mcnemarExact(aOnly, bOnly, numComparisons = 3) {
-  const n = aOnly + bOnly;
-  if (n === 0) return { p: 1, pBonferroni: 1 };
-  const k = Math.min(aOnly, bOnly);
-  let tail = 0n;
-  for (let i = 0; i <= k; i++) tail += binom(n, i);
-  const p = Math.min(1, Number(tail * 2n) / 2 ** n);
-  return {
-    p: Number(p.toPrecision(6)),
-    pBonferroni: Number(Math.min(1, p * numComparisons).toPrecision(6)),
-  };
-}
 function pairwiseMcNemar(indexList, okFor) {
   if (arms.length < 2) return undefined;
   const pairs = [];
@@ -321,8 +291,12 @@ function summarize(filterFn) {
       ...usage(rows),
       ...byPhase,
       tools: sum(rows, (r) => r.tools?.length ?? 0),
-      cnyPerQ: armRes.length ? Number((cny / armRes.length).toFixed(4)) : null,
-      cnyPerCorrect: correct ? Number((cny / correct).toFixed(4)) : null,
+      cnyPerQ:
+        armRes.length && cny != null
+          ? Number((cny / armRes.length).toFixed(4))
+          : null,
+      cnyPerCorrect:
+        correct && cny != null ? Number((cny / correct).toFixed(4)) : null,
     };
   });
 }
@@ -411,18 +385,25 @@ for (const { index } of questions) {
 }
 
 const judge = usage([...votes.values()]);
-const totalSpentAll = sum(all, cost) + judge.cny;
+const totalSpentAll = sum([sum(all, cost), judge.cny], (value) => value);
+if (totalSpentAll == null)
+  console.warn(
+    "CNY unavailable for some calls (missing tariff or unsupported cache writes).",
+  );
 const totalUsdAll = sum(all, (r) => r.usd ?? 0);
 const pairedCost = sum(pairedMetrics, (m) => m.cny);
-const projected500FromPaired = scoreSet.length
-  ? ((pairedCost + judge.cny) * 500) / scoreSet.length
-  : null;
+const projected500FromPaired =
+  pairedCost != null && judge.cny != null && scoreSet.length
+    ? ((pairedCost + judge.cny) * 500) / scoreSet.length
+    : null;
 
 const report = {
   ...(sampleMeta.sample ? { sample: sampleMeta.sample } : {}),
   ...(sampleMeta.probeHint ? { probeHint: true } : {}),
   ...(versions ? { versions } : {}),
   tariff: TARIFF,
+  handoffNoWrite: Boolean(sampleMeta.handoffNoWrite),
+  datasetSha256: sha256,
   ...(reprobe ? { scope: arms[0] + " read-only probe and judge only" } : {}),
   pairedCount: scoreSet.length,
   ...(allowPartial ? { excluded } : {}),
@@ -459,10 +440,10 @@ console.table(
       correct,
       acc: acc + "%",
       probeToolRate,
-      cny: +cny.toFixed(3),
-      write: +write.toFixed(3),
-      summary: +summary.toFixed(3),
-      probe: +probe.toFixed(3),
+      cny: cny == null ? null : +cny.toFixed(3),
+      write: write == null ? null : +write.toFixed(3),
+      summary: summary == null ? null : +summary.toFixed(3),
+      probe: probe == null ? null : +probe.toFixed(3),
       cnyPerQ,
       cnyPerCorrect,
     }),

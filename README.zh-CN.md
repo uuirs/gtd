@@ -16,13 +16,13 @@ gtd 是一个供人和 AI Agent 使用的本地任务管理工具。每件没做
 
 **Compaction 是一份由「不知道下一个问题是什么的人」写的摘要。** 它在上下文快满时触发，而不是在工作告一段落时。所有内容被压进同一段摘要，做完的和没做完的混在一起，而且它只存在于产生它的那个会话里。
 
-**`HANDOFF.md` 是日记，不是工作队列。** 三次会话分别处理了编译器 bug、布局问题和一个插件。编译器修好了，布局还差一次验证，插件还没动，却埋在好几天的笔记里。下一个读者只能猜哪些条目还有效；更糟的是，历史一长，Agent 为了把单个可变文件写得「简洁」，会反复整文件重写并悄无声息地丢掉旧事实（在我们的 50 题 LongMemEval-S 测试中，49 份最终文件有 43 份不到 50 KB、累计发生了 442 次整文件重写，准确率却跌到 29.2%）。
+**`HANDOFF.md` 是日记，不是工作队列。** 三次会话分别处理了编译器 bug、布局问题和一个插件。编译器修好了，布局还差一次验证，插件还没动，却埋在好几天的笔记里。下一个读者只能猜哪些条目还有效。
 
 **没做完的工作本来就有形状：任务。** 它有负责人、状态、历史和完成标准。gtd 只存这些，放在仓库外，一次读一条。下一个 Agent 只读它需要的那 3 KB，而不是你碰巧写下的 25 KB。
 
 ## 数据
 
-在真实长对话历史测试中（**LongMemEval-S**，每题 39–61 轮会话，50 题独立分层抽样，**48 题四方案配对完成**；同一 `deepseek-flash` 模型、同一批对话，`gtd` 与 `HANDOFF.md` 使用对等检索提示），单文件会陷入明显两难：
+**在四组都完成的 48 题中，gtd 的总费用最低。** LongMemEval-S 测量长对话事实回忆能力。我们分层抽取了 50 题，每题 39–61 次会话。各组使用相同对话和 `deepseek-flash`，外部记忆组收到对等的检索提示。由同一模型盲评，尚未人工复核。费用按 2027-01-01 的费率计算，不含判分。
 
 | | `gtd` | `HANDOFF.md`（禁用 `write`） | `compact`（40k 策略窗口） | `HANDOFF.md`（默认） |
 | :--- | ---: | ---: | ---: | ---: |
@@ -30,20 +30,20 @@ gtd 是一个供人和 AI Agent 使用的本地任务管理工具。每件没做
 | 总成本（48 题） | **¥15.01** | ¥44.96（**3.00×**） | ¥20.77（1.38×） | ¥22.91（1.53×） |
 | 每答对 1 题成本 | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- 默认 `HANDOFF.md`（`read/edit/write/grep`）因盲写覆盖导致准确率跌到 **29.2%**（McNemar `p = 0.000019`）。
-- 禁用 `write`（`HANDOFF.md no-write`）能救回准确率，与 `gtd` 打平（**81.3% vs 79.2%**，McNemar `p = 1.00`），但所有文件膨胀超过 50 KB（中位数 **110.5 KB**），成本暴涨至 **`gtd` 的 3.00 倍**（**49/49 题全部更贵**，`gtd` 省 **66.6%** 成本）。
-- 相比 `compact`，`gtd` 准确率高 +16.7 pp 且花费更低（¥15.01 vs ¥20.77），但准确率差异在多重比较校正后不显著（配对 `p = 0.077`，Bonferroni `p = 0.23`）。同时 `gtd` 还提供单文件或会话摘要给不了的生命周期保证：原子的认领与释放、跨项目回复、Git 锚点和只追加的审计记录*（未由本基准直接度量）*。
+- 在两两均完成的题目中，`gtd` 每题费用都更低。对两种单文件方案各为 49/49 题，对 `compact` 为 48/48 题。按四组共同的 48 题计算，相比禁用 `write` 节省 **66.6%**。
+- 禁用 `write` 的单文件方案比 `gtd` 多答对 1 题（McNemar `p = 1.00`）。样本不足以证明两者等效。默认单文件方案在 49 个完成样本中发起 442 次 `write` 调用，部分调用失败。
+- 相比自定义 40k 窗口的 `compact`，`gtd` 准确率高 16.7 个百分点，差异未达显著水平（原始 `p = 0.077`，六项比较校正后 `p = 0.461`）。本实验未测量真实开发任务的交接成功率。
 
-完整方法、失败根因分析、排除说明、分题型明细与脚本生成的汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
+完整方法、失败分析、排除说明、分题型明细与脚本生成的汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
 
-**一键复现与欢迎 Debug：**
+**离线复核**（Node.js 24+，无需 API Key）
 
 ```sh
-./bench/reproduce_longmem_s.sh --dry                              # 校验数据集与 50 题样本（不发起 API 调用）
-./bench/reproduce_longmem_s.sh bench/results/longmem-s-50-repro   # 运行完整 50 题三方案评测与盲评
+node bench/compare.mjs                  # 从两份已发布的 JSON 生成四组对比表
+./bench/reproduce_longmem_s.sh --dry    # 必要时下载并校验数据，检查抽样
 ```
 
-基准测试很容易藏着细微的偏差或漏洞。所有评测脚本、提示词、样本清单和逐题汇总数据都公开在 [`bench/`](bench/) 目录中——**非常欢迎大家来 debug、审阅实验设计、挑刺或提 Issue / PR**。
+[复现指南](bench/README.md) 包含计费预检、两次付费实验和离线评分步骤。欢迎复核数据或提出更公平的基线。
 
 ## 三十秒上手
 

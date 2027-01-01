@@ -4,6 +4,7 @@
 //   knowledge-update=8, multi-session=13, single-session-assistant=6,
 //   single-session-preference=3, single-session-user=7, temporal-reasoning=13)
 //   from the 490 cases excluding pilot-10, via Python random.Random(42).
+import { loadRates, requireRate, snapshotRates } from "./tariff.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join } from "node:path";
@@ -108,6 +109,8 @@ if (dry) {
   process.exit(0);
 }
 const root = resolve(output);
+const rates = loadRates(root);
+requireRate(rates);
 if (resume) {
   assert.deepEqual(JSON.parse(readFileSync(join(root, "sample.json"))), plan);
 } else {
@@ -118,6 +121,7 @@ if (resume) {
     JSON.stringify(plan, null, 2) + "\n",
   );
 }
+snapshotRates(root, rates);
 const script = fileURLToPath(new URL("./memory_pilot.mjs", import.meta.url));
 function args(index, arm) {
   const dir = join(root, String(index));
@@ -146,6 +150,7 @@ function stopped(index) {
 function runChild(cmdArgs, label) {
   return new Promise((ok, fail) => {
     const child = spawn(process.execPath, cmdArgs, {
+      env: { ...process.env, GTD_TARIFF_FILE: join(root, "tariff.json") },
       stdio: ["ignore", "inherit", "pipe"],
     });
     let stderrTail = "";

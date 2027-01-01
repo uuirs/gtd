@@ -1,0 +1,8 @@
+{
+  "2027-01-01": {
+    "in": 1,
+    "cache": 0.02,
+    "out": 4,
+    "source": "DeepSeek API 2027-01-01 holiday pricing (https://api-docs.deepseek.com/quick_start/pricing)"
+  }
+}

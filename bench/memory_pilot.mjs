@@ -108,6 +108,8 @@ const pi = await import(sdk);
 const { prepareCompaction } = await import(
   join(dirname(sdk), "core/compaction/compaction.js")
 );
+const { loadRates, requireRate } = await import("./tariff.mjs");
+const rates = loadRates(root);
 const runtime = await pi.ModelRuntime.create();
 const model = runtime.getModel("deepseek", "deepseek-flash");
 assert(model);
@@ -203,6 +205,7 @@ function record(tags, u, extra = {}) {
 }
 async function complete(...args) {
   for (let attempt = 0; ; attempt++) {
+    if (isS) requireRate(rates);
     let result;
     try {
       result = await runtime.completeSimple(...args);

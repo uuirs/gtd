@@ -66,6 +66,8 @@ Inspecting all 49 completed default `HANDOFF.md` workspaces shows that default `
 
 #### Reproduce LongMemEval-S
 
+See [bench/README.md](../bench/README.md) for prerequisites, manual dataset placement + SHA-256 verification, and troubleshooting. Quick commands:
+
 ```bash
 # 1. Dry-run: download/verify pinned dataset & evaluate_qa.py SHA-256 and inspect the 50-case sample (no API calls)
 ./bench/reproduce_longmem_s.sh --dry

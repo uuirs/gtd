@@ -539,7 +539,6 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
         vec!["remove", "alpha"],
         vec!["remove", "alpha", "beta"],
         vec!["remove", "missing"],
-        vec!["remove", "beta", "--with-tasks"],
         vec!["remove", "--auto"],
         vec!["prune"],
     ] {
@@ -562,6 +561,14 @@ fn removal_is_explicit_scoped_and_preserves_shared_files() {
     assert_eq!(run(&["--all"]).trim(), "[]");
     assert!(!cli(&a, &ws, &["remove", "alpha"]).status.success());
     run(&["repos", "--grant-admin", "alpha"]);
+    let remove_help = success(cli_plain(&a, &ws, &["remove", "--help"]));
+    assert!(remove_help
+        .lines()
+        .any(|line| line.starts_with("--with-tasks")
+            && line.contains("Requires explicit user authorization.")));
+    let beta_before = snapshot_tree(&b);
+    assert!(run(&["remove", "beta", "--with-tasks"]).contains("\"removed_tasks\": 2"));
+    assert_eq!(snapshot_tree(&b), beta_before);
     assert!(run(&["remove", "alpha"]).contains("\"removed_tasks\": 0"));
     assert_eq!(snapshot_tree(&a), before);
     fs::remove_dir_all(base).unwrap();

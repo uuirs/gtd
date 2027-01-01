@@ -1,6 +1,6 @@
 # Reproducing the LongMemEval-S Benchmarks
 
-Self-contained runbook for reproducing the 50-case stratified LongMemEval-S benchmarks (`gtd` vs `HANDOFF.md` vs `compact` vs `HANDOFF.md no-write`) documented in [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
+Self-contained runbook for reproducing the 50-case stratified LongMemEval-S benchmarks (`gtd` vs `HANDOFF.md` vs `compact` vs `HANDOFF.md write-hint` / `no-write`) documented in [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
 
 ## 1. Files in this directory
 
@@ -8,13 +8,14 @@ Self-contained runbook for reproducing the 50-case stratified LongMemEval-S benc
 | :--- | :--- |
 | `compare.mjs`, `stats.mjs` | Offline four-way comparison and exact paired tests. |
 | `tariff.json`, `tariff.mjs` | Historical rates, preflight checks and cost accounting. |
-| `reproduce_longmem_s.sh` | One-command wrapper: preflight checks, pinned dataset download + SHA-256 verification, three-arm or no-write run, and blind judge scoring. |
+| `reproduce_longmem_s.sh` | One-command wrapper: preflight checks, pinned dataset download + SHA-256 verification, three-arm or `handoff` ablation run, and blind judge scoring. |
 | `longmem_s.mjs` | Orchestrator for `pilot-10` and `stratified-50` samples, concurrency control, `--resume`, and `--skip-failed`. |
-| `memory_pilot.mjs` | Single-episode runner for `gtd`, `handoff` (default or `--handoff-no-write`), and `compact` (Pi 40k policy window). |
+| `memory_pilot.mjs` | Single-episode runner for `gtd`, `handoff` (default, `--handoff-write-hint`, or `--handoff-no-write`), and `compact` (Pi 40k policy window). |
 | `longmem_s_score.mjs` | Blind DeepSeek Flash scorer using upstream `evaluate_qa.py` templates; computes paired metrics, per-type breakdown, McNemar + Bonferroni tests, `failuresAsWrong` sensitivity, and `HANDOFF.md` diagnostics. |
 | `schedule.mjs`, `schedule.test.mjs` | Session scheduler helper and unit tests. |
 | `longmem-s-50-summary.json` | Published 50-case 3-arm report (48 paired completions). |
-| `longmem-s-50-handoff-nowrite-summary.json` | Published 50-case `HANDOFF.md (no-write)` ablation report (49 completions). |
+| `longmem-s-50-handoff-write-hint-summary.json` | Published 50-case `HANDOFF.md (write-hint)` report (all standard tools enabled + neutral `edit`/`write` choice reminder; 49 completions). |
+| `longmem-s-50-handoff-nowrite-summary.json` | Archived 50-case `HANDOFF.md (no-write)` ablation report (49 completions). |
 | `longmem-s-*-summary.json` | Earlier 10-case pilot and retrieval-cue ablation summaries (`10% -> 80%` on `gtd`, `30% -> 30%` on `HANDOFF.md`). |
 
 Local datasets (`bench/datasets/`) and per-run artifacts (`bench/results/`) are gitignored.
@@ -115,19 +116,21 @@ To resume after an interruption (reuses per-round checkpoints and skips prior `c
 CONCURRENCY=4 ./bench/reproduce_longmem_s.sh bench/results/longmem-s-50-repro --resume
 ```
 
-### Step 3: Run the 50-case `HANDOFF.md (no-write)` ablation (optional)
+### Step 3: Run the 50-case `HANDOFF.md (write-hint)` follow-up (optional)
 
-Runs only the `handoff` arm with the `write` tool disabled (`read`/`grep`/`edit` only) on the exact same 50-case sample (~50 min at concurrency 4, ~¥46):
+Runs only the `handoff` arm with all standard file tools (`read`/`grep`/`edit`/`write`) enabled and a neutral write-time reminder to choose `edit` or `write` as appropriate (~40 min at concurrency 4–5, ~¥41):
 
 ```sh
-./bench/reproduce_longmem_s.sh --handoff-no-write bench/results/longmem-s-50-handoff-nowrite-repro
+./bench/reproduce_longmem_s.sh --handoff-write-hint bench/results/longmem-s-50-handoff-write-hint-repro
 ```
+
+(Pass `--handoff-no-write` instead to reproduce the archived `write`-disabled ablation.)
 
 Compare your two reports offline with the main run first. Add `--json` for machine-readable output.
 
 ```sh
 node bench/compare.mjs bench/results/longmem-s-50-repro/report.json \
-  bench/results/longmem-s-50-handoff-nowrite-repro/report.json
+  bench/results/longmem-s-50-handoff-write-hint-repro/report.json
 ```
 
 Accuracy, per-arm Wilson 95% intervals, costs and all six exact two-sided McNemar tests use the four-way intersection. Bonferroni adjusts across six tests. Cost wins count all paired questions with known costs, excluding ties from both win counts. The comparison checks question identities, versions and sample settings. Review tariff dates when comparing runs made on different days.

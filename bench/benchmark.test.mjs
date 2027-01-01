@@ -18,7 +18,64 @@ const report = (suffix) =>
       new URL("./longmem-s-50" + suffix + "-summary.json", import.meta.url),
     ),
   );
-test("published common sample and pair-specific denominators", () => {
+test("published five-arm common sample and pair-specific denominators", () => {
+  const result = compare(
+    report(""),
+    report("-handoff-write-hint"),
+    report("-handoff-nowrite"),
+  );
+  assert.equal(result.n, 48);
+  assert.deepEqual(result.excluded, [44, 492]);
+  assert.deepEqual(
+    result.metrics.map((m) => [m.arm, m.correct, m.cny.toFixed(2)]),
+    [
+      ["gtd", 38, "15.01"],
+      ["write-hint", 38, "39.31"],
+      ["no-write", 39, "44.96"],
+      ["compact", 30, "20.77"],
+      ["handoff", 14, "22.91"],
+    ],
+  );
+  assert.equal(result.tests.length, 10);
+  assert.deepEqual(
+    result.tests
+      .slice(0, 4)
+      .map((t) => [t.aOnly, t.bOnly, t.aCheaper, t.priced]),
+    [
+      [5, 5, 49, 49],
+      [4, 5, 49, 49],
+      [12, 4, 48, 48],
+      [28, 4, 49, 49],
+    ],
+  );
+});
+
+test("published common sample and pair-specific denominators (write-hint)", () => {
+  const result = compare(report(""), report("-handoff-write-hint"));
+  assert.equal(result.n, 48);
+  assert.deepEqual(result.excluded, [44, 492]);
+  assert.deepEqual(
+    result.metrics.map((m) => [m.arm, m.correct, m.cny.toFixed(2)]),
+    [
+      ["gtd", 38, "15.01"],
+      ["write-hint", 38, "39.31"],
+      ["compact", 30, "20.77"],
+      ["handoff", 14, "22.91"],
+    ],
+  );
+  assert.deepEqual(
+    result.tests
+      .slice(0, 3)
+      .map((t) => [t.aOnly, t.bOnly, t.aCheaper, t.priced]),
+    [
+      [5, 5, 49, 49],
+      [12, 4, 48, 48],
+      [28, 4, 49, 49],
+    ],
+  );
+});
+
+test("published common sample and pair-specific denominators (no-write)", () => {
   const result = compare(report(""), report("-handoff-nowrite"));
   assert.equal(result.n, 48);
   assert.deepEqual(result.excluded, [44, 492]);

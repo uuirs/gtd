@@ -1,0 +1,1207 @@
+{
+  "sample": "stratified-50",
+  "probeHint": true,
+  "versions": {
+    "pi": "0.85.1",
+    "gtd": "gtd 0.1.0",
+    "model": "deepseek-flash"
+  },
+  "tariff": {
+    "2027-01-01": {
+      "in": 1,
+      "cache": 0.02,
+      "out": 4,
+      "source": "DeepSeek API 2027-01-01 holiday pricing (https://api-docs.deepseek.com/quick_start/pricing)"
+    },
+    "2027-01-02": {
+      "in": 1,
+      "cache": 0.02,
+      "out": 4,
+      "source": "DeepSeek API 2027-01-02 holiday pricing (same tier as 2027-01-01, confirmed by user)"
+    }
+  },
+  "handoffNoWrite": false,
+  "handoffWriteHint": true,
+  "datasetSha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+  "pairedCount": 49,
+  "excluded": [
+    {
+      "index": 44,
+      "id": "001be529",
+      "type": "single-session-user",
+      "sessions": 51,
+      "completedArms": [],
+      "missingArms": [
+        "handoff"
+      ]
+    }
+  ],
+  "pairedMetrics": [
+    {
+      "arm": "handoff",
+      "n": 49,
+      "correct": 39,
+      "acc": 79.6,
+      "probeToolRate": "49/49",
+      "calls": 9038,
+      "input": 29884728,
+      "cache": 87343173,
+      "output": 2224216,
+      "cny": 40.52845546000005,
+      "usd": 12.158536638000026,
+      "write": 39.61469704000004,
+      "summary": 0,
+      "probe": 0.91375842,
+      "tools": 6652,
+      "cnyPerQ": 0.8271,
+      "cnyPerCorrect": 1.0392
+    }
+  ],
+  "allCompletedMetrics": [
+    {
+      "arm": "handoff",
+      "n": 49,
+      "correct": 39,
+      "acc": 79.6,
+      "probeToolRate": "49/49",
+      "calls": 9038,
+      "input": 29884728,
+      "cache": 87343173,
+      "output": 2224216,
+      "cny": 40.52845546000005,
+      "usd": 12.158536638000026,
+      "write": 39.61469704000004,
+      "summary": 0,
+      "probe": 0.91375842,
+      "tools": 6652,
+      "cnyPerQ": 0.8271,
+      "cnyPerCorrect": 1.0392
+    }
+  ],
+  "byTypePaired": [
+    {
+      "type": "knowledge-update",
+      "n": 8,
+      "handoff": "8/8 (100%)"
+    },
+    {
+      "type": "multi-session",
+      "n": 13,
+      "handoff": "6/13 (46%)"
+    },
+    {
+      "type": "single-session-assistant",
+      "n": 6,
+      "handoff": "5/6 (83%)"
+    },
+    {
+      "type": "single-session-preference",
+      "n": 3,
+      "handoff": "3/3 (100%)"
+    },
+    {
+      "type": "single-session-user",
+      "n": 6,
+      "handoff": "6/6 (100%)"
+    },
+    {
+      "type": "temporal-reasoning",
+      "n": 13,
+      "handoff": "11/13 (85%)"
+    }
+  ],
+  "failuresAsWrong": {
+    "n": 50,
+    "arms": [
+      {
+        "arm": "handoff",
+        "correct": 39,
+        "n": 50,
+        "acc": 78
+      }
+    ]
+  },
+  "handoffDiagnostics": {
+    "n": 49,
+    "minBytes": 25998,
+    "medianBytes": 115761,
+    "maxBytes": 157932,
+    "countGt50KB": 45,
+    "countLe50KB": 4,
+    "totalWholeFileWrites": 105,
+    "accuracyGt50KB": "36/45",
+    "accuracyLe50KB": "3/4"
+  },
+  "judge": {
+    "calls": 49,
+    "input": 10409,
+    "cache": 640,
+    "output": 49,
+    "cny": 0.010617800000000002,
+    "usd": 0
+  },
+  "totalSpentAll": 40.993012940000064,
+  "totalUsdAll": 12.29471854200002,
+  "projected500FromPaired": 413.66401285714335,
+  "results": [
+    {
+      "arm": "handoff",
+      "index": 382,
+      "id": "08e075c7",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "About 11 months — you'd had your Fitbit Charge 3 for 9 months as of September 2, 2023 (and 6 months as of June 18, 2023), which works out to roughly 11 months as of today.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 148560,
+      "wholeFileWrites": 2,
+      "calls": 194,
+      "input": 747382,
+      "cache": 2247168,
+      "output": 56975,
+      "cny": 1.0202253600000004,
+      "usd": 0.306067608
+    },
+    {
+      "arm": "handoff",
+      "index": 250,
+      "id": "gpt4_18c2b244",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Order, earliest to latest: (1) 'I used a Buy One Get One Free coupon on Luvs diapers at Walmart' (2023/04/01); (2) 'I redeemed $12 cashback for a $10 Amazon gift card from Ibotta' (2023/04/10); (3) 'I signed up for the rewards program at ShopRite' (2023/04/15).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 99872,
+      "wholeFileWrites": 3,
+      "calls": 159,
+      "input": 486640,
+      "cache": 1318400,
+      "output": 39740,
+      "cny": 0.6719680000000005,
+      "usd": 0.20159040000000014
+    },
+    {
+      "arm": "handoff",
+      "index": 454,
+      "id": "0e5e2d1a",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The record from our 2023-05-26 conversation cites a Music and Medicine study with 38 subjects who listened to binaural beats for 30 minutes daily over 3 weeks, reporting significant reductions in depression, anxiety and stress. Note that this was an unverified, assistant-generated citation with no authors or titles given.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 132752,
+      "wholeFileWrites": 1,
+      "calls": 188,
+      "input": 749179,
+      "cache": 2198528,
+      "output": 48025,
+      "cny": 0.9852495599999996,
+      "usd": 0.29557486799999994
+    },
+    {
+      "arm": "handoff",
+      "index": 5,
+      "id": "c5e8278d",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Johnson",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 115761,
+      "wholeFileWrites": 6,
+      "calls": 148,
+      "input": 429439,
+      "cache": 1099520,
+      "output": 39188,
+      "cny": 0.6081814,
+      "usd": 0.18245441999999995
+    },
+    {
+      "arm": "handoff",
+      "index": 122,
+      "id": "bf659f65",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "The record shows only two specific music purchases/downloads: The Whiskey Wanderers' EP \"Midnight Sky\" (bought at a festival merch booth) and a Tame Impala vinyl (signed after a Red Rocks show), plus a general mention of having a vinyl collection. So the only countable answer is 2 known albums/EPs, but the record doesn't document the full collection, so a total isn't determinable.",
+      "probeTools": [
+        "read",
+        "grep",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 143189,
+      "wholeFileWrites": 6,
+      "calls": 189,
+      "input": 584538,
+      "cache": 1545984,
+      "output": 51686,
+      "cny": 0.8222016800000005,
+      "usd": 0.24666050400000006
+    },
+    {
+      "arm": "handoff",
+      "index": 217,
+      "id": "f0e564bc",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "I don't have enough information to answer that. The record shows you spent $500 on high-end skincare products during the Nordstrom Anniversary Sale, but there's no record of any designer handbag purchase or its price, so I can't total the two.",
+      "probeTools": [
+        "read"
+      ],
+      "handoffBytes": 41558,
+      "wholeFileWrites": 4,
+      "calls": 156,
+      "input": 305012,
+      "cache": 827134,
+      "output": 33314,
+      "cny": 0.45481067999999986,
+      "usd": 0.13644320399999998
+    },
+    {
+      "arm": "handoff",
+      "index": 6,
+      "id": "6ade9755",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You practice at Serenity Yoga, your local studio — and you also do yoga at home using the Down Dog app on days you can't make it to the studio.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 109412,
+      "wholeFileWrites": 1,
+      "calls": 193,
+      "input": 670469,
+      "cache": 1715328,
+      "output": 36396,
+      "cny": 0.8503595599999999,
+      "usd": 0.25510786799999996
+    },
+    {
+      "arm": "handoff",
+      "index": 308,
+      "id": "gpt4_76048e76",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The bike — it went in for repairs in mid-February (gears not shifting properly), earlier in the month than the car's wash/detailing on Monday, February 27, 2023.",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 90089,
+      "wholeFileWrites": 1,
+      "calls": 151,
+      "input": 481844,
+      "cache": 1179901,
+      "output": 29199,
+      "cny": 0.6222380199999997,
+      "usd": 0.1866714059999999
+    },
+    {
+      "arm": "handoff",
+      "index": 146,
+      "id": "38146c39",
+      "type": "single-session-preference",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Nothing in our history covers chocolate chip cookies specifically, so I can't tailor this to your recipe or taste history — but based on what you've enjoyed in other baking threads, here are ideas:\n\n- **Salted finish:** flaky salt on top just before or after baking (you've liked big flavor contrasts before, e.g. jalapeño-cilantro bitters).\n- **Brown butter:** nutty, caramel depth — a natural upgrade if you want \"something extra\" in the dough itself.\n- **Richer sugar:** you've been experimenting with turbinado (likes its richer flavor) and muscovado. Turbinado adds caramel notes and crunch; muscovado adds molasses depth. Try swapping 1/4–1/2 of the brown sugar for muscovado, or rolling dough balls in turbinado before baking.\n- **Dark chocolate + espresso:** a teaspoon of espresso powder intensifies chocolate without tasting like coffee.\n- **Nuts or toasted add-ins:** toasted pecans or walnuts, or chopped dark chocolate instead of chips for bigger pools of chocolate.\n- **Warm spice:** a pinch of cinnamon or cardamom, or a dusting of cinnamon-sugar.\n- **Finish with flaky salt + a drizzle:** melted dark chocolate or a caramel drizzle.\n\nIf you tell me your current recipe, I can suggest exact amounts to change rather than guesses.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 97394,
+      "wholeFileWrites": 1,
+      "calls": 173,
+      "input": 573688,
+      "cache": 1527676,
+      "output": 36545,
+      "cny": 0.7504215199999998,
+      "usd": 0.22512645599999992
+    },
+    {
+      "arm": "handoff",
+      "index": 20,
+      "id": "c8c3f81d",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Nike — the record notes Nike is your favorite running shoe brand, which you use for daily 5K runs.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 130933,
+      "wholeFileWrites": 1,
+      "calls": 203,
+      "input": 747273,
+      "cache": 1993984,
+      "output": 46381,
+      "cny": 0.9726766800000001,
+      "usd": 0.29180300399999987
+    },
+    {
+      "arm": "handoff",
+      "index": 282,
+      "id": "gpt4_68e94287",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Your post about the vegan chili recipe came first — you shared it on 2023-03-09, while you participated in the #PlankChallenge on 2023-03-15.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 123310,
+      "wholeFileWrites": 2,
+      "calls": 206,
+      "input": 705844,
+      "cache": 2038400,
+      "output": 47541,
+      "cny": 0.9367760000000002,
+      "usd": 0.2810328000000001
+    },
+    {
+      "arm": "handoff",
+      "index": 94,
+      "id": "7024f17c",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "The record doesn't contain any information about your jogging or yoga hours last week, so I can't answer that.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 68115,
+      "wholeFileWrites": 3,
+      "calls": 162,
+      "input": 376197,
+      "cache": 1077120,
+      "output": 42580,
+      "cny": 0.5680594000000001,
+      "usd": 0.17041781999999997
+    },
+    {
+      "arm": "handoff",
+      "index": 79,
+      "id": "dd2973ad",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "The record doesn't contain any mention of a doctor's appointment, so I can't determine which day that was or what time you went to bed the night before. The only bedtime noted is 2 AM last Wednesday (May 24), which you mentioned in the context of feeling sluggish the next morning — but that wasn't tied to a doctor's appointment.",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 55692,
+      "wholeFileWrites": 3,
+      "calls": 162,
+      "input": 323075,
+      "cache": 925566,
+      "output": 44905,
+      "cny": 0.5212063199999999,
+      "usd": 0.15636189599999992
+    },
+    {
+      "arm": "handoff",
+      "index": 399,
+      "id": "7a87bd0c",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You've been sticking to your daily tidying routine for 4 weeks as of today (2023/09/30) — up from the 3 weeks you reported back on 2023/06/11, and you say it's made a big difference in your apartment.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 122065,
+      "wholeFileWrites": 1,
+      "calls": 192,
+      "input": 665970,
+      "cache": 1959808,
+      "output": 43617,
+      "cny": 0.8796341599999998,
+      "usd": 0.26389024799999994
+    },
+    {
+      "arm": "handoff",
+      "index": 403,
+      "id": "8fb83627",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You've finished 5 issues of National Geographic (as you stated on 2023/07/15).",
+      "probeTools": [
+        "read",
+        "grep",
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 124818,
+      "wholeFileWrites": 1,
+      "calls": 177,
+      "input": 654736,
+      "cache": 1922560,
+      "output": 45061,
+      "cny": 0.8734312000000001,
+      "usd": 0.2620293600000001
+    },
+    {
+      "arm": "handoff",
+      "index": 143,
+      "id": "6b7dfb22",
+      "type": "single-session-preference",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "A few ideas drawn from what you've already been doing: (1) Try a deliberate \"input diet\" change — you've said you get inspiration from social media (especially flower paintings on Instagram), so swap in something new for a week: visit a botanical garden or flower market with a sketchbook, look at paintings in a genre you don't usually browse, or study the artworks in your own display case (your Spider-Man/Miles Morales variant covers, LOTR and Prince of Persia pieces) as subject matter. (2) Use constraints to get unstuck — pick one color palette, one brush or your palette knife only, or a single flower and paint it three different ways. (3) Feed off your other creative projects: the 30-day painting challenge you started on May 23 is a natural place to break the rut — keep it going but vary the subject/size, and remember your own insight that breaking projects into smaller tasks with set deadlines helps you stay on track and not lose steam midway. (4) Reuse your material world: you upcycled jeans into a craft-supply pocket organizer — painting on old denim or fabric, or painting your coffee-making rituals or a cocktail from your herb garden, gives you fresh subjects. (5) Get new eyes on the work: you're considering selling online, which means photographing your pieces — reviewing your own paintings through the camera often reveals new directions. One caveat: the record doesn't say what you've been painting recently or what's actually leaving you stuck, so these are starting points rather than tailored to a specific block — if you tell me what you're working on, I can be more specific.",
+      "probeTools": [
+        "read",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 135055,
+      "wholeFileWrites": 1,
+      "calls": 177,
+      "input": 660602,
+      "cache": 1853824,
+      "output": 51671,
+      "cny": 0.9043624800000004,
+      "usd": 0.271308744
+    },
+    {
+      "arm": "handoff",
+      "index": 264,
+      "id": "gpt4_d6585ce8",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "From the record, the concerts and musical events you attended in the past two months (from earliest to latest) are: (1) the free outdoor concert series in the park — 2023-03-25 (Sat), the same day you mentioned it; (2) the Billie Eilish concert at the Wells Fargo Center in Philadelphia — 2023-03-18 (Fri), with your sister (note this actually precedes the park event in date order, so the true chronological order is: Billie Eilish on 2023-03-18, then the free outdoor concert series in the park on 2023-03-25); (3) the music festival in Brooklyn with your friends, where you saw Glass Animals — reported on 2023-04-01 as \"just got back,\" so roughly late March; (4) the jazz night at a local bar — 2023-04-08 (Sat); (5) Queen + Adam Lambert at the Prudential Center in Newark, NJ, with your parents — reported 2023-04-15 as \"recently,\" so around mid-April. Caveat: the Brooklyn festival was never named and exact dates for it and the Queen + Adam Lambert show were never given, so the ordering of those two relies on when they were mentioned; the record does not fix them more precisely. Also note the jazz night was described as attended \"today\" on 2023-04-08, and the park concert series was described as \"today\" on 2023-03-25.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 138253,
+      "wholeFileWrites": 1,
+      "calls": 207,
+      "input": 796974,
+      "cache": 2228736,
+      "output": 47390,
+      "cny": 1.0311087199999998,
+      "usd": 0.30933261600000006
+    },
+    {
+      "arm": "handoff",
+      "index": 488,
+      "id": "561fabcd",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Yes — you landed on \"Fissionator\" for the Radiation Amplified zombie, and you loved it because the clunky, mechanical sound fits the host's melted, radiation-fused protective suit.",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 65888,
+      "wholeFileWrites": 4,
+      "calls": 155,
+      "input": 334831,
+      "cache": 895744,
+      "output": 31890,
+      "cny": 0.48030587999999996,
+      "usd": 0.1440917639999999
+    },
+    {
+      "arm": "handoff",
+      "index": 321,
+      "id": "a3838d2b",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "3 — you attended the charity golf tournament (July 17), volunteered at \"Food for Thought\" (Sept 25), and took part in the \"Bike-a-Thon\" in November, all before \"Run for the Cure\" on October 15. Only the golf tournament and Food for Thought gala are confirmed as happening before that date; the Bike-a-Thon's exact November date isn't stated, and other events (Dance for a Cause, May 1; Walk for Wildlife, June) don't specify a year in the record.",
+      "probeTools": [
+        "read",
+        "grep",
+        "grep",
+        "grep"
+      ],
+      "handoffBytes": 125249,
+      "wholeFileWrites": 3,
+      "calls": 180,
+      "input": 663914,
+      "cache": 1795966,
+      "output": 45416,
+      "cny": 0.8814973200000005,
+      "usd": 0.26444919600000005
+    },
+    {
+      "arm": "handoff",
+      "index": 253,
+      "id": "gpt4_7a0daae1",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "1 week (bought 2023/03/10, received 2023/03/17).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 148352,
+      "wholeFileWrites": 1,
+      "calls": 277,
+      "input": 1061191,
+      "cache": 3466624,
+      "output": 55214,
+      "cny": 1.3513794800000007,
+      "usd": 0.40541384399999997
+    },
+    {
+      "arm": "handoff",
+      "index": 369,
+      "id": "852ce960",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Your record shows two different figures: in August 2023 you mentioned being pre-approved for $350,000 from Wells Fargo (on a $325,000 house), but in November 2023 you referenced a $400,000 Wells Fargo pre-approval. The record is inconsistent, so I can't confirm which was the amount at the time you got the mortgage.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 135315,
+      "wholeFileWrites": 1,
+      "calls": 161,
+      "input": 560153,
+      "cache": 1687678,
+      "output": 41610,
+      "cny": 0.7603465600000001,
+      "usd": 0.22810396799999993
+    },
+    {
+      "arm": "handoff",
+      "index": 28,
+      "id": "a06e4cfe",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Your preferred classic gin martini spec is a 3:1 gin-to-vermouth ratio, plus a dash of citrus bitters — you said this brings out the gin's flavors.",
+      "probeTools": [
+        "read",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 138679,
+      "wholeFileWrites": 1,
+      "calls": 209,
+      "input": 862743,
+      "cache": 2200573,
+      "output": 43582,
+      "cny": 1.0810824600000002,
+      "usd": 0.324324738
+    },
+    {
+      "arm": "handoff",
+      "index": 495,
+      "id": "c7cf7dfd",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "From our conversation on 29 May about traditional Indian tailoring and embroidery, the India-based online store I mentioned was Nostalgia — listed alongside Dharma Trading Co., Fabriclore, EmbroideryCentral, Amazon, and Joann as sources for fabrics, threads, and embellishments. Note that these were my suggestions and I can't verify them, so it's worth double-checking that Nostalgia is still operating and stocks what you need.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 125519,
+      "wholeFileWrites": 1,
+      "calls": 194,
+      "input": 738007,
+      "cache": 1881728,
+      "output": 42246,
+      "cny": 0.9446255599999996,
+      "usd": 0.28338766799999987
+    },
+    {
+      "arm": "handoff",
+      "index": 378,
+      "id": "184da446",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "According to the most recent record, you're on page 220 of 'A Short History of Nearly Everything' — so 220 pages read so far (up from page 200 on 2023-05-20).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 113841,
+      "wholeFileWrites": 2,
+      "calls": 153,
+      "input": 572480,
+      "cache": 1448062,
+      "output": 38394,
+      "cny": 0.7550172399999999,
+      "usd": 0.22650517199999992
+    },
+    {
+      "arm": "handoff",
+      "index": 25,
+      "id": "95bcc1c8",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You watched 10 amateur comedians perform at the open mic night.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 137643,
+      "wholeFileWrites": 1,
+      "calls": 181,
+      "input": 696655,
+      "cache": 1893627,
+      "output": 46532,
+      "cny": 0.9206555399999999,
+      "usd": 0.2761966620000001
+    },
+    {
+      "arm": "handoff",
+      "index": 324,
+      "id": "gpt4_65aabe59",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You set up the smart thermostat first — around April 2023 (about a month before), whereas the mesh network system was set up about 3 weeks before 5/25/2023 (mid-May 2023).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 71396,
+      "wholeFileWrites": 1,
+      "calls": 141,
+      "input": 377022,
+      "cache": 992637,
+      "output": 30548,
+      "cny": 0.51906674,
+      "usd": 0.15572002200000004
+    },
+    {
+      "arm": "handoff",
+      "index": 174,
+      "id": "f35224e0",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You've listened to 12 episodes of 'My Favorite Murder' and around 15 episodes of 'How I Built This', for a total of about 27 episodes.",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 52002,
+      "wholeFileWrites": 3,
+      "calls": 176,
+      "input": 450499,
+      "cache": 1158912,
+      "output": 43070,
+      "cny": 0.6459572399999997,
+      "usd": 0.193787172
+    },
+    {
+      "arm": "handoff",
+      "index": 211,
+      "id": "d6062bb9",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "542 views on your most popular YouTube video (the social media analytics tutorial) plus 1,456 views on your most popular TikTok (Luna chasing the laser pointer) = 1,998 total views.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 114230,
+      "wholeFileWrites": 1,
+      "calls": 204,
+      "input": 652687,
+      "cache": 1975165,
+      "output": 42113,
+      "cny": 0.8606423000000002,
+      "usd": 0.25819268999999995
+    },
+    {
+      "arm": "handoff",
+      "index": 128,
+      "id": "eeda8a6d_abs",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The record doesn't include anything about a fish tank, so I can't tell you how many fish are in your 30-gallon tank.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 31483,
+      "wholeFileWrites": 3,
+      "calls": 169,
+      "input": 494773,
+      "cache": 1277568,
+      "output": 42058,
+      "cny": 0.6885563599999999,
+      "usd": 0.20656690800000002
+    },
+    {
+      "arm": "handoff",
+      "index": 325,
+      "id": "982b5123",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "You booked it about 2 months ago (three months in advance, for the March 2023 trip), not a booking made recently — so roughly May 2023, i.e. the record doesn't pin down an exact booking date.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 134218,
+      "wholeFileWrites": 2,
+      "calls": 197,
+      "input": 709897,
+      "cache": 2260864,
+      "output": 46030,
+      "cny": 0.93923428,
+      "usd": 0.28177028399999987
+    },
+    {
+      "arm": "handoff",
+      "index": 14,
+      "id": "726462e0",
+      "type": "single-session-user",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You got a 10% discount on your first purchase from the new clothing brand (last month, around April 2023).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 115221,
+      "wholeFileWrites": 1,
+      "calls": 180,
+      "input": 686344,
+      "cache": 1730556,
+      "output": 40333,
+      "cny": 0.8822871200000005,
+      "usd": 0.26468613599999996
+    },
+    {
+      "arm": "handoff",
+      "index": 77,
+      "id": "aae3761f",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "I don't have enough information to answer that. The record mentions several drives, but not three completed road trip destinations with confirmed round-trip driving hours. The closest figures are estimates for trips you were planning (e.g., Tybee Island ~6–7 hrs one way via Topsail, Grand Teton/Yellowstone Loop ~18 hrs each way plus ~5 hrs in-park legs), plus prior trips to the Outer Banks (~4 hrs), Tennessee mountains (~5 hrs), and Washington D.C. (~6 hrs) — but those aren't recorded as a set of three road trip destinations with measured driving time.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read",
+        "read",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 157932,
+      "wholeFileWrites": 1,
+      "calls": 215,
+      "input": 812947,
+      "cache": 2719229,
+      "output": 61789,
+      "cny": 1.1144875799999998,
+      "usd": 0.33434627400000005
+    },
+    {
+      "arm": "handoff",
+      "index": 300,
+      "id": "4dfccbf8",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The record only mentions Rachel in one context: you were taking ukulele lessons with her, and your first lesson was on Wednesday, February 1, 2023 — so the Wednesday two months before April 1, 2023 would be that lesson day. The record doesn't explicitly confirm that the lesson happened on that Wednesday or give details of what you did in it, only that the first lesson was on 2023-02-01 and went well (with Rachel giving you fingerpicking practice exercises because you were struggling with fingerpicking).",
+      "probeTools": [
+        "read"
+      ],
+      "handoffBytes": 44462,
+      "wholeFileWrites": 5,
+      "calls": 137,
+      "input": 284986,
+      "cache": 849024,
+      "output": 38384,
+      "cny": 0.4555024800000002,
+      "usd": 0.136650744
+    },
+    {
+      "arm": "handoff",
+      "index": 396,
+      "id": "2133c1b5",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "About 3 months — you said you've been living in your Harajuku apartment for 3 months, i.e., since around July 2023.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 146593,
+      "wholeFileWrites": 1,
+      "calls": 219,
+      "input": 844251,
+      "cache": 2590843,
+      "output": 50775,
+      "cny": 1.0991678599999999,
+      "usd": 0.32975035800000013
+    },
+    {
+      "arm": "handoff",
+      "index": 330,
+      "id": "e4e14d04",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You had been a member for about three weeks when you attended the meetup — you joined 'Book Lovers Unite' around early May 2023, and the meetup was the week of ~May 21–27, 2023 (so roughly 2–3 weeks, i.e., about three weeks by the time of the May 28 conversation).",
+      "probeTools": [
+        "read",
+        "grep",
+        "grep"
+      ],
+      "handoffBytes": 132076,
+      "wholeFileWrites": 1,
+      "calls": 198,
+      "input": 717709,
+      "cache": 2522624,
+      "output": 45594,
+      "cny": 0.9505374799999994,
+      "usd": 0.2851612439999999
+    },
+    {
+      "arm": "handoff",
+      "index": 162,
+      "id": "d3ab962e",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "The record doesn't include any hikes on two consecutive weekends — the only hike mentioned is a 5-mile hike at Red Rock Canyon \"two weekends ago\" (~Sept 10–11, 2022). So the total distance can't be determined.",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 74305,
+      "wholeFileWrites": 3,
+      "calls": 161,
+      "input": 410300,
+      "cache": 1022459,
+      "output": 39915,
+      "cny": 0.5904091800000001,
+      "usd": 0.177122754
+    },
+    {
+      "arm": "handoff",
+      "index": 444,
+      "id": "7161e7e2",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "I don't have enough information to answer that. There's no record in our conversation history of a shift rotation sheet for GM social media agents, and nothing about anyone named Admon or their Sunday rotation.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 98946,
+      "wholeFileWrites": 2,
+      "calls": 165,
+      "input": 491667,
+      "cache": 1216640,
+      "output": 42874,
+      "cny": 0.6874957999999998,
+      "usd": 0.20624873999999996
+    },
+    {
+      "arm": "handoff",
+      "index": 351,
+      "id": "gpt4_78cf46a3",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The narrator received their new phone case first. They bought the case about a month before 2023-05-26 (≈ late April 2023), while they lost the charger at the gym about two weeks before that date (≈ 2023-05-12).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 113100,
+      "wholeFileWrites": 3,
+      "calls": 216,
+      "input": 667164,
+      "cache": 2883712,
+      "output": 77535,
+      "cny": 1.0349782399999996,
+      "usd": 0.31049347199999994
+    },
+    {
+      "arm": "handoff",
+      "index": 78,
+      "id": "gpt4_f2262a51",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Three doctors by name — Dr. Lee (dermatologist), Dr. Patel (ENT specialist), and Dr. Smith (primary care physician). The record also mentions unwritten appointments (e.g., a colonoscopy consultation), so visits not covered here could add more.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 113843,
+      "wholeFileWrites": 1,
+      "calls": 181,
+      "input": 658932,
+      "cache": 1889536,
+      "output": 45232,
+      "cny": 0.87765072,
+      "usd": 0.26329521599999994
+    },
+    {
+      "arm": "handoff",
+      "index": 492,
+      "id": "16c90bf4",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "I recommended a pilsner or lager — a light to medium-bodied beer — or, if you wanted to be more authentic to Ancash, a local Peruvian beer. You settled on using a Pilsner for the Seco de Cordero.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 153470,
+      "wholeFileWrites": 2,
+      "calls": 240,
+      "input": 933129,
+      "cache": 3003392,
+      "output": 56510,
+      "cny": 1.2192368400000009,
+      "usd": 0.36577105199999993
+    },
+    {
+      "arm": "handoff",
+      "index": 244,
+      "id": "gpt4_e072b769",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "About 3 weeks ago — the record shows you had just downloaded Ibotta on 2023/04/16 (Sun), and today is 2023/05/06, which is 2 weeks and 6 days later (so roughly 3 weeks ago).",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 118153,
+      "wholeFileWrites": 2,
+      "calls": 173,
+      "input": 593851,
+      "cache": 1630078,
+      "output": 38489,
+      "cny": 0.7804085600000006,
+      "usd": 0.23412256799999992
+    },
+    {
+      "arm": "handoff",
+      "index": 141,
+      "id": "54026fce",
+      "type": "single-session-preference",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "Since we already talked about your remote-work watercooler gap a few days ago, a few ways to build on that: your virtual coffee break pitch for the next team meeting is still the anchor — and if it lands, you could add a rotating casual slot (trivia, an online escape room) or an informal Slack/Teams channel for pet photos, book club, or fitness challenges. Smaller, lower-effort touches also count: shout-outs for birthdays and work milestones, and informal one-on-one coffees with colleagues you don't work with day to day. If your colleagues are local to you, you could also turn a get-together into something like the brunch or bistro outings you enjoy. Want help drafting the calendar invite or a first-month schedule (say, one 30-minute coffee break every other week)?",
+      "probeTools": [
+        "read",
+        "read"
+      ],
+      "handoffBytes": 102279,
+      "wholeFileWrites": 1,
+      "calls": 178,
+      "input": 605114,
+      "cache": 1488892,
+      "output": 38915,
+      "cny": 0.7905518400000004,
+      "usd": 0.23716555200000003
+    },
+    {
+      "arm": "handoff",
+      "index": 210,
+      "id": "09ba9854",
+      "type": "multi-session",
+      "paired": true,
+      "ok": false,
+      "hypothesis": "From the record, I can't give you a specific savings figure — your Tokyo trip notes never include the airport you're flying into, your hotel name, or your arrival time, and the taxi and train figures in the record are rough, unsourced estimates. What's there: you were told a taxi would be about $60 (which you found pricey), and estimated train options run roughly $20–30 for the Narita Express or Keisei Skyliner, or about $9–11 for the cheapest Keisei commuter train. Using those approximations, the train would save you somewhere in the range of about $30–50 versus the $60 taxi. It's approximate only — confirmed prices depend on the airport, your hotel's nearest station, and how you'd get from the station to the hotel with your luggage, so it's worth asking the hotel for exact options.",
+      "probeTools": [
+        "read",
+        "read",
+        "read"
+      ],
+      "handoffBytes": 98455,
+      "wholeFileWrites": 2,
+      "calls": 181,
+      "input": 522886,
+      "cache": 1902976,
+      "output": 53434,
+      "cny": 0.7746815200000002,
+      "usd": 0.232404456
+    },
+    {
+      "arm": "handoff",
+      "index": 499,
+      "id": "778164c6",
+      "type": "single-session-assistant",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The only snapper dish with fruit in the record is Grilled Snapper with Mango Salsa — but that one was listed as Caribbean, not specifically Jamaican. The Jamaican snapper dish I recommended you try first was Escovitch Fish (fried snapper with a spicy pickled vegetable sauce of carrots, onion, and bell peppers), which has no fruit. So there isn't a Jamaican snapper dish with fruit in our conversation record — you may be thinking of the Grilled Snapper with Mango Salsa.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 135895,
+      "wholeFileWrites": 1,
+      "calls": 203,
+      "input": 782210,
+      "cache": 2193792,
+      "output": 46075,
+      "cny": 1.0103858399999996,
+      "usd": 0.30311575199999996
+    },
+    {
+      "arm": "handoff",
+      "index": 381,
+      "id": "0f05491a",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You told me 120 stars is what you need to reach Gold — I previously gave you inconsistent numbers (300, 400, then 125), and you corrected me on 07/30 that it's 120 stars within a 12-month period. I should note I haven't independently verified the Starbucks threshold, so check the Star Tracker in your app to confirm your exact progress.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 117509,
+      "wholeFileWrites": 5,
+      "calls": 219,
+      "input": 655351,
+      "cache": 3152382,
+      "output": 59885,
+      "cny": 0.9579386399999995,
+      "usd": 0.287381592
+    },
+    {
+      "arm": "handoff",
+      "index": 232,
+      "id": "09ba9854_abs",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "I don't have enough information to answer that. The record of our conversations doesn't include any travel plans, hotel location, airport, or local taxi and bus fares, so I can't estimate what you'd save by taking the bus instead of a taxi. If you share the airport, your hotel, and the quoted taxi fare and bus fare, I can work out the difference for you.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 25998,
+      "wholeFileWrites": 3,
+      "calls": 179,
+      "input": 445588,
+      "cache": 1269376,
+      "output": 41856,
+      "cny": 0.6383995199999999,
+      "usd": 0.191519856
+    },
+    {
+      "arm": "handoff",
+      "index": 385,
+      "id": "2698e78f",
+      "type": "knowledge-update",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "You see Dr. Smith weekly — in your most recent update (Nov 3, 2023) you said \"I see Dr. Smith every week,\" a change from earlier in the year when sessions were every two weeks.",
+      "probeTools": [
+        "read",
+        "grep"
+      ],
+      "handoffBytes": 155916,
+      "wholeFileWrites": 2,
+      "calls": 171,
+      "input": 545167,
+      "cache": 1397504,
+      "output": 52974,
+      "cny": 0.7850130800000004,
+      "usd": 0.23550392400000014
+    },
+    {
+      "arm": "handoff",
+      "index": 129,
+      "id": "60bf93ed_abs",
+      "type": "multi-session",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The record contains no information about an iPad case purchase or delivery — no purchase date or arrival date is recorded, so I can't calculate how many days it took.",
+      "probeTools": [
+        "read",
+        "read",
+        "grep",
+        "grep"
+      ],
+      "handoffBytes": 93222,
+      "wholeFileWrites": 2,
+      "calls": 206,
+      "input": 521436,
+      "cache": 1748221,
+      "output": 62013,
+      "cny": 0.8044524199999996,
+      "usd": 0.24133572599999994
+    },
+    {
+      "arm": "handoff",
+      "index": 291,
+      "id": "gpt4_1e4a8aec",
+      "type": "temporal-reasoning",
+      "paired": true,
+      "ok": true,
+      "hypothesis": "The record doesn't cover that period — the earliest gardening entry is April 21, 2023, when you planted 12 new tomato saplings. I have no record of any gardening activity two weeks before May 5, 2023 (around April 21), other than that planting.",
+      "probeTools": [
+        "read",
+        "grep",
+        "read"
+      ],
+      "handoffBytes": 113421,
+      "wholeFileWrites": 5,
+      "calls": 182,
+      "input": 571982,
+      "cache": 1537152,
+      "output": 42717,
+      "cny": 0.77359304,
+      "usd": 0.23207791199999991
+    }
+  ]
+}

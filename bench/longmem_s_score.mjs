@@ -403,6 +403,7 @@ const report = {
   ...(versions ? { versions } : {}),
   tariff: TARIFF,
   handoffNoWrite: Boolean(sampleMeta.handoffNoWrite),
+  ...(sampleMeta.handoffWriteHint ? { handoffWriteHint: true } : {}),
   datasetSha256: sha256,
   ...(reprobe ? { scope: arms[0] + " read-only probe and judge only" } : {}),
   pairedCount: scoreSet.length,

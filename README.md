@@ -22,24 +22,24 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 ## Receipts
 
-**gtd had the lowest total cost on the 48 questions completed by all four methods.** We sampled 50 LongMemEval-S factual recall questions by type (39–61 sessions each), using the same transcripts, `deepseek-flash` (with blind LLM judging), and symmetric retrieval cues for external memory. Costs use the 2027-01-01 rates and exclude judging.
+**gtd had the lowest total cost on the 48 questions completed by all five methods.** We sampled 50 LongMemEval-S factual recall questions by type (39–61 sessions each), using the same transcripts, `deepseek-flash` (with blind LLM judging), and symmetric retrieval cues for external memory. Costs use the 2027-01-01/02 holiday rates and exclude judging.
 
-| | `gtd` | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
-| :--- | ---: | ---: | ---: | ---: |
-| Blind LLM-judge accuracy | **79.2%** (38/48) | **81.3%** (39/48) | 62.5% (30/48) | 29.2% (14/48) |
-| Total cost (48 cases) | **¥15.01** | ¥44.96 (**3.00×**) | ¥20.77 (1.38×) | ¥22.91 (1.53×) |
-| Cost per correct answer | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
+| | `gtd` | `HANDOFF.md` (`write-hint`) | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Blind LLM-judge accuracy | **79.2%** (38/48) | **79.2%** (38/48) | **81.3%** (39/48) | 62.5% (30/48) | 29.2% (14/48) |
+| Total cost (48 cases) | **¥15.01** | ¥39.31 (**2.62×**) | ¥44.96 (**3.00×**) | ¥20.77 (1.38×) | ¥22.91 (1.53×) |
+| Cost per correct answer | **¥0.395** | ¥1.034 | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- `gtd` cost less on every paired question (49/49 against each file variant, 48/48 against `compact`), saving **66.6%** over `HANDOFF.md (no-write)` on the 48 common questions.
-- Default `HANDOFF.md` issued 442 `write` calls across 49 completed cases and dropped to **29.2%**; disabling `write` recovered accuracy (**81.3%**) at **3.00×** the cost of `gtd`.
+- `gtd` cost less on every paired question (49/49 against each file variant, 48/48 against `compact`), saving **61.8%** vs `HANDOFF.md (write-hint)` and **66.6%** vs `HANDOFF.md (no-write)` on the 48 common questions.
+- Default `HANDOFF.md` issued 442 `write` calls across 49 completed cases and dropped to **29.2%**; reminding the model to choose `edit` or `write` as appropriate (all tools enabled) recovered accuracy to **79.2%** at **2.62×** cost, and disabling `write` reached **81.3%** at **3.00×** cost.
 - Against the 40k `compact` policy, `gtd` scored **79.2% vs 62.5%** at lower cost (¥15.01 vs ¥20.77).
 
-Full method, statistical tests, failure analysis, per-type breakdown and summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
+Full method, statistical tests, failure analysis, per-type breakdown and summaries: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) · [bench/longmem-s-50-handoff-write-hint-summary.json](bench/longmem-s-50-handoff-write-hint-summary.json) · [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json).
 
 **Offline comparison** (Node.js 24+, no API key)
 
 ```sh
-node bench/compare.mjs                  # Compare all four methods from the published reports
+node bench/compare.mjs                  # Compare all five methods from the published reports
 ./bench/reproduce_longmem_s.sh --dry    # Download data if needed, verify hashes and check sampling
 ```
 
@@ -70,7 +70,7 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 - **Each round ends explicitly.** The frontend requests a fix and a reply from the API project. The API project can return a result or ask the direct sender for clarification. Either action ends the request. A response cannot trigger another clarification. Another round takes a new request.
 - **Project roles stay the same in terminals and scripts.** Every project starts as a Worker. Workers see their own tasks without sender aliases or thread IDs. Admin projects can inspect cross-project summaries and forward requests. Details, updates and closing stay with the owning project.
 
-Both roles can run `gtd repos --grant-admin <alias>` and `gtd repos --revoke-admin <alias>` with explicit user authorization. The CLI states this rule in `gtd repos --help` and runs without a confirmation prompt. Check the current role with `gtd --help`. These conventions guide cooperating agents and provide no OS-level isolation.
+Both roles can run `gtd repos --grant-admin <alias>` and `gtd repos --revoke-admin <alias>` with explicit user authorization. The CLI states this rule in `gtd repos --help` and runs without a confirmation prompt. `gtd --help` shows the current role and only lists the commands and options for that role. These conventions guide cooperating agents and provide no OS-level isolation.
 
 ## Install
 
@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/uuirs/gtd/main/install.sh | sh
 
 The installer downloads the latest release, verifies its SHA-256 checksum and checks which `gtd` the installer shell and non-interactive Bash and Zsh find, when available. An agent may have a different `PATH`.
 
-It uses `/usr/local/bin` if writable, then the first writable directory on your `PATH` among `~/.local/bin`, `~/bin` and `~/.cargo/bin`. Otherwise it creates or uses `~/.local/bin`. It never runs `sudo` or edits shell configuration. To choose a directory, replace `| sh` with `| GTD_INSTALL_DIR="$HOME/bin" sh`.
+It installs to `~/.local/bin` by default and never runs `sudo` or edits shell configuration. If `~/.local/bin` is not on `PATH` (or not visible to non-interactive Bash/Zsh), add it to `PATH` (e.g. `~/.zshenv` for Zsh) or install system-wide into `/usr/local/bin` with `sudo`: replace `| sh` with `| sudo GTD_INSTALL_DIR=/usr/local/bin sh` (or `| GTD_INSTALL_DIR="$HOME/bin" sh` for another directory).
 
 For a proxy, export `https_proxy` or `ALL_PROXY` before running the pipeline. Both the initial download and the release downloads use curl and respect `NO_PROXY`. An explicit proxy in `~/.curlrc` can override proxy environment variables.
 

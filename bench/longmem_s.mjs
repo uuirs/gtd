@@ -18,6 +18,7 @@ let sampleName = "pilot-10";
 let probeHint = false;
 let noEarlyStop = false;
 let handoffNoWrite = false;
+let handoffWriteHint = false;
 let skipFailed = false;
 let dry = false;
 let resume = false;
@@ -30,6 +31,7 @@ for (let i = 0; i < rawArgs.length; i++) {
   else if (a === "--probe-hint") probeHint = true;
   else if (a === "--no-early-stop") noEarlyStop = true;
   else if (a === "--handoff-no-write") handoffNoWrite = true;
+  else if (a === "--handoff-write-hint") handoffWriteHint = true;
   else if (a === "--skip-failed") skipFailed = true;
   else if (a === "--arms")
     selectedArms = rawArgs[++i].split(",").filter(Boolean);
@@ -82,6 +84,7 @@ function manifest() {
     ...(sampleName !== "pilot-10" ? { sample: sampleName, strategy } : {}),
     ...(probeHint ? { probeHint: true } : {}),
     ...(handoffNoWrite ? { handoffNoWrite: true } : {}),
+    ...(handoffWriteHint ? { handoffWriteHint: true } : {}),
     ...(selectedArms.length !== 3 ? { arms: selectedArms } : {}),
     questions: indices.map((i) => {
       const c = ds[i];
@@ -138,6 +141,7 @@ function args(index, arm) {
     ...(probeHint ? ["--probe-hint"] : []),
     ...(noEarlyStop ? ["--no-early-stop"] : []),
     ...(handoffNoWrite ? ["--handoff-no-write"] : []),
+    ...(handoffWriteHint ? ["--handoff-write-hint"] : []),
     ...(existsSync(join(dir, arm)) ? ["--resume"] : []),
   ];
 }

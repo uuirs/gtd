@@ -62,7 +62,7 @@ impl Config {
     }
 }
 
-/// Lightweight zero-dependency TOML parser supporting sections, numbers, booleans,
+/// Lightweight zero-dependency TOML parser supporting sections, numbers,
 /// single-line or multi-line string arrays, and `#` comments.
 pub fn parse_config_toml(content: &str) -> Result<Config, String> {
     parse_with_layout(content).map(|(cfg, _)| cfg)

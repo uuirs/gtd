@@ -18,6 +18,7 @@ fn command_help_is_local_and_does_not_initialize_storage() {
     assert_eq!(global, run(&["help"]));
     let header = format!("gtd {} [Worker]", env!("CARGO_PKG_VERSION"));
     assert!(global.starts_with(&header));
+    assert!(!global.contains("--root"));
     assert!(global.contains("List active tasks (default)"));
     assert!(!global.contains("handoff"));
     let ask = run(&["ask", "--help"]);
@@ -111,7 +112,9 @@ fn hidden_worker_flags_still_work_and_other_modes_document_them() {
     );
     let check = |dir: &str, label: &str| {
         let header = format!("gtd {} [{label}]", env!("CARGO_PKG_VERSION"));
-        assert!(run(dir, &["--help"]).starts_with(&header));
+        let global = run(dir, &["--help"]);
+        assert!(global.starts_with(&header));
+        assert!(global.contains("--root <dir>"));
         for (cmd, flags) in [
             ("init", &["--dir", "--name"][..]),
             ("repos", &["--rename", "--grant-admin", "--revoke-admin"]),
@@ -148,7 +151,7 @@ fn hidden_worker_flags_still_work_and_other_modes_document_them() {
     }
     std::fs::write(
         root.join("config.toml"),
-        "[policy]\nrestrict_non_tty = false\n",
+        "[policy]\nrestrict_non_tty = false\nrequire_human_env = true\n",
     )
     .unwrap();
     assert!(run("worker", &["--help"]).contains("[Worker]"));

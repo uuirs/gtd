@@ -752,9 +752,6 @@ fn cmd_remove(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         return Err(usage.into());
     }
     validate_project_name(name)?;
-    if with_tasks {
-        enforce_restricted_repo_target(&opts.root, name, "remove --with-tasks")?;
-    }
     let removed = task::remove_project(&opts.root, name, with_tasks)?;
     if opts.json {
         println!(
@@ -1975,14 +1972,19 @@ fn isolated_test_cwd(test: &str, relative: &str) -> Option<std::path::PathBuf> {
     fs::create_dir(&base).unwrap();
     let dir = base.join(relative);
     fs::create_dir_all(&dir).unwrap();
-    let status = std::process::Command::new(env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", test])
         .env("GTD_TEST_CWD_ROOT", &base)
         .current_dir(dir)
-        .status()
+        .output()
         .unwrap();
     fs::remove_dir_all(base).unwrap();
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "isolated test {test} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     None
 }
 

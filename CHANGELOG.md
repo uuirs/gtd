@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Project roles now apply equally in terminals, PTYs and pipelines. The default is Worker. Existing Admin grants remain in effect. Full mode was removed, and legacy `restrict_non_tty`, `require_human_env` and `GTD_HUMAN` settings are ignored. Run task detail and update commands in the owning project.
 - Both roles can see the grant and revoke options in `gtd repos --help`. They require explicit user authorization by convention and remain non-interactive.
+- Admin projects can now run `gtd remove <project> --with-tasks` for any registered project with explicit user authorization (stated in `gtd remove --help`).
+- `install.sh` now defaults to `~/.local/bin`, checks non-interactive `bash` and `zsh` PATH resolution in a clean environment, and prints explicit PATH / system-wide install hints when needed.
+- Added the `HANDOFF.md (write-hint)` 50-case LongMemEval-S evaluation (all standard file tools enabled with a neutral `edit`/`write` choice reminder) and expanded `bench/compare.mjs` to a five-arm offline comparison.
 
 ## 0.1.0
 

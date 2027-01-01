@@ -3,25 +3,50 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mcnemarExact, wilson } from "./stats.mjs";
 
-const names = ["gtd", "no-write", "compact", "handoff"];
 const available = (x) => Number.isFinite(x) && x >= 0;
 const sum = (values) =>
   values.every(available) ? values.reduce((a, b) => a + b, 0) : null;
 
-export function compare(main, ablation) {
-  for (const key of ["sample", "probeHint", "versions", "datasetSha256"])
-    assert.deepEqual(main[key], ablation[key], "Mismatched " + key);
+export function compare(main, ...ablations) {
+  assert(
+    ablations.length >= 1,
+    "Expected at least one handoff ablation report",
+  );
   assert(
     main.sample === "stratified-50" && main.probeHint && !main.handoffNoWrite,
   );
-  // The original published reports predate the explicit ablation flag.
-  assert(
-    ablation.handoffNoWrite !== false &&
-      ablation.handoffDiagnostics?.totalWholeFileWrites === 0,
-    "Expected the no-write ablation",
+  const ablationSpecs = ablations.map((ablation) => {
+    for (const key of ["sample", "probeHint", "versions"])
+      assert.deepEqual(main[key], ablation[key], "Mismatched " + key);
+    if (main.datasetSha256 && ablation.datasetSha256)
+      assert.equal(
+        main.datasetSha256,
+        ablation.datasetSha256,
+        "Mismatched datasetSha256",
+      );
+    const isWriteHint = Boolean(ablation.handoffWriteHint);
+    // The original published no-write report predates the explicit ablation flag.
+    assert(
+      isWriteHint ||
+        (ablation.handoffNoWrite !== false &&
+          ablation.handoffDiagnostics?.totalWholeFileWrites === 0),
+      "Expected a handoff ablation (write-hint or no-write)",
+    );
+    return {
+      report: ablation,
+      isWriteHint,
+      name: isWriteHint ? "write-hint" : "no-write",
+    };
+  });
+  const ablationNames = ablationSpecs.map((s) => s.name);
+  assert.equal(
+    new Set(ablationNames).size,
+    ablationNames.length,
+    "Duplicate ablation arm",
   );
+  const names = ["gtd", ...ablationNames, "compact", "handoff"];
   const groups = Object.fromEntries(names.map((name) => [name, new Map()]));
-  function collect(report, noWrite) {
+  function collect(report, spec) {
     const ids = new Map();
     for (const r of [...report.results, ...report.excluded]) {
       assert(Number.isInteger(r.index) && r.id && r.type);
@@ -37,24 +62,27 @@ export function compare(main, ablation) {
     );
     for (const r of report.results) {
       assert(
-        noWrite
-          ? r.arm === "handoff" && r.wholeFileWrites === 0
+        spec
+          ? r.arm === "handoff" &&
+              (spec.isWriteHint || r.wholeFileWrites === 0)
           : ["gtd", "handoff", "compact"].includes(r.arm),
         "Unexpected arm",
       );
-      const group = groups[noWrite ? "no-write" : r.arm];
+      const group = groups[spec ? spec.name : r.arm];
       assert(!group.has(r.index), "Duplicate result");
       assert(typeof r.ok === "boolean" && (r.cny === null || available(r.cny)));
       group.set(r.index, r);
     }
     return ids;
   }
-  const questions = collect(main, false);
-  assert.deepEqual(
-    questions,
-    collect(ablation, true),
-    "Different question sets",
-  );
+  const questions = collect(main, null);
+  for (const spec of ablationSpecs) {
+    assert.deepEqual(
+      questions,
+      collect(spec.report, spec),
+      "Different question sets",
+    );
+  }
   const indices = [...questions.keys()].sort((a, b) => a - b);
   const common = indices.filter((i) =>
     names.every((name) => groups[name].has(i)),
@@ -110,7 +138,8 @@ function markdown({ n, excluded, metrics, tests }) {
   const pct = (x) => (100 * x).toFixed(1) + "%";
   const money = (x, d) => (x == null ? "—" : "¥" + x.toFixed(d));
   console.log(
-    "Four-way intersection: " +
+    (metrics.length === 5 ? "Five-way" : "Four-way") +
+      " intersection: " +
       n +
       "/50. Excluded indices: " +
       (excluded.join(", ") || "none") +
@@ -140,7 +169,9 @@ function markdown({ n, excluded, metrics, tests }) {
     "\nExact two-sided McNemar on the intersection. Cost wins use all priced pairs.\n",
   );
   console.log(
-    "| A | B | A only | B only | p | Bonferroni ×6 | A cheaper | B cheaper |",
+    "| A | B | A only | B only | p | Bonferroni ×" +
+      tests.length +
+      " | A cheaper | B cheaper |",
   );
   console.log("|---|---|---:|---:|---:|---:|---:|---:|");
   for (const t of tests)
@@ -167,13 +198,14 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const paths = args.filter((a) => a !== "--json");
   assert(
-    paths.length === 0 || paths.length === 2,
-    "Usage: node bench/compare.mjs [--json] [main.json no-write.json]",
+    paths.length === 0 || paths.length === 2 || paths.length === 3,
+    "Usage: node bench/compare.mjs [--json] [main.json ablation1.json [ablation2.json]]",
   );
   if (!paths.length)
     paths.push(
       ...[
         "longmem-s-50-summary.json",
+        "longmem-s-50-handoff-write-hint-summary.json",
         "longmem-s-50-handoff-nowrite-summary.json",
       ].map((f) => new URL(f, import.meta.url)),
     );

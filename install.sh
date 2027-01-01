@@ -2,22 +2,7 @@
 set -eu
 
 REPO="uuirs/gtd"
-INSTALL_DIR=${GTD_INSTALL_DIR:-}
-if [ -z "$INSTALL_DIR" ]; then
-  for dir in /usr/local/bin "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
-    if [ "$dir" != /usr/local/bin ]; then
-      case ":${PATH}:" in
-        *":$dir:"*) ;;
-        *) continue ;;
-      esac
-    fi
-    if [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ]; then
-      INSTALL_DIR=$dir
-      break
-    fi
-  done
-  INSTALL_DIR=${INSTALL_DIR:-$HOME/.local/bin}
-fi
+INSTALL_DIR=${GTD_INSTALL_DIR:-$HOME/.local/bin}
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -96,18 +81,29 @@ mv -f "${TMP_DIR}/gtd" "$binary"
 version=$("$binary" --version)
 echo "Installed $version at $binary"
 
+NEED_PATH_HINT=0
 check_path() {
   if [ -n "$2" ] && [ "$2" -ef "$binary" ]; then
     echo "OK: $1 finds $binary"
   else
-    echo "Warning: $1 resolves gtd to ${2:-nothing}. Put $INSTALL_DIR first on PATH." >&2
+    NEED_PATH_HINT=1
+    echo "Warning: $1 resolves gtd to ${2:-nothing}." >&2
   fi
 }
 
 check_path "installer shell" "$(command -v gtd || :)"
 for shell in bash zsh; do
   if command -v "$shell" >/dev/null 2>&1; then
-    resolved=$("$shell" -c 'command -v gtd' </dev/null || :)
+    resolved=$(env -i HOME="$HOME" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$shell" -c 'command -v gtd' </dev/null || :)
     check_path "non-interactive $shell" "$resolved"
   fi
 done
+
+if [ "$NEED_PATH_HINT" -eq 1 ]; then
+  cat >&2 <<EOF
+Hint: add $INSTALL_DIR to PATH (for non-interactive zsh, use ~/.zshenv):
+  export PATH="$INSTALL_DIR:\$PATH"
+Or install system-wide into /usr/local/bin with sudo:
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo GTD_INSTALL_DIR=/usr/local/bin sh
+EOF
+fi

@@ -10,3 +10,6 @@ views/
 # Local public datasets, generated workspaces and per-call logs
 /bench/datasets/
 /bench/results/
+
+# Local promo images (HTML sources and rendered PNGs)
+/promo/

@@ -22,24 +22,24 @@ gtd 是一个供人和 AI Agent 使用的本地任务管理工具。每件没做
 
 ## 数据
 
-**在四组都完成的 48 题中，gtd 的总费用最低。** 我们从 LongMemEval-S 分层抽取了 50 题（每题 39–61 次会话），各组使用相同对话和 `deepseek-flash`（盲评打分），外部记忆组收到对等检索提示。费用按 2027-01-01 费率计算，不含判分。
+**在五组都完成的 48 题中，gtd 的总费用最低。** 我们从 LongMemEval-S 分层抽取了 50 题（每题 39–61 次会话），各组使用相同对话和 `deepseek-flash`（盲评打分），外部记忆组收到对等检索提示。费用按 2027-01-01/02 同档费率计算，不含判分。
 
-| | `gtd` | `HANDOFF.md`（禁用 `write`） | `compact`（40k 策略窗口） | `HANDOFF.md`（默认） |
-| :--- | ---: | ---: | ---: | ---: |
-| 盲评 LLM-judge 准确率 | **79.2%**（38/48） | **81.3%**（39/48） | 62.5%（30/48） | 29.2%（14/48） |
-| 总成本（48 题） | **¥15.01** | ¥44.96（**3.00×**） | ¥20.77（1.38×） | ¥22.91（1.53×） |
-| 每答对 1 题成本 | **¥0.395** | ¥1.153 | ¥0.692 | ¥1.637 |
+| | `gtd` | `HANDOFF.md`（按需选 `edit`/`write`） | `HANDOFF.md`（禁用 `write`） | `compact`（40k 策略窗口） | `HANDOFF.md`（默认） |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 盲评 LLM-judge 准确率 | **79.2%**（38/48） | **79.2%**（38/48） | **81.3%**（39/48） | 62.5%（30/48） | 29.2%（14/48） |
+| 总成本（48 题） | **¥15.01** | ¥39.31（**2.62×**） | ¥44.96（**3.00×**） | ¥20.77（1.38×） | ¥22.91（1.53×） |
+| 每答对 1 题成本 | **¥0.395** | ¥1.034 | ¥1.153 | ¥0.692 | ¥1.637 |
 
-- 在所有两两配对的题目中，`gtd` 每一题费用都更低（对两种单文件各 49/49 题，对 `compact` 48/48 题），48 题公共交集上相比禁用 `write` 节省 **66.6%**。
-- 默认 `HANDOFF.md` 在 49 题中发起了 442 次 `write` 调用，准确率跌至 **29.2%**；禁用 `write` 后准确率回到 **81.3%**，但成本飙升至 `gtd` 的 **3.00 倍**。
+- 在所有两两配对的题目中，`gtd` 每一题费用都更低（对三种单文件各 49/49 题，对 `compact` 48/48 题），相比按需选 `edit`/`write` 节省 **61.8%**，相比禁用 `write` 节省 **66.6%**。
+- 默认 `HANDOFF.md` 在 49 题中发起了 442 次 `write` 调用，准确率跌至 **29.2%**；保留全部工具并提醒按需选 `edit`/`write` 后准确率回到 **79.2%**（成本 **2.62×**），禁用 `write` 达到 **81.3%**（成本 **3.00×**）。
 - 相比 40k 窗口的 `compact`，`gtd` 准确率 **79.2% vs 62.5%**，且总费用更低（¥15.01 vs ¥20.77）。
 
-完整方法、统计检验、失败分析、分题型明细与汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
+完整方法、统计检验、失败分析、分题型明细与汇总数据见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)、[bench/longmem-s-50-summary.json](bench/longmem-s-50-summary.json)、[bench/longmem-s-50-handoff-write-hint-summary.json](bench/longmem-s-50-handoff-write-hint-summary.json) 和 [bench/longmem-s-50-handoff-nowrite-summary.json](bench/longmem-s-50-handoff-nowrite-summary.json)。
 
 **离线复核**（Node.js 24+，无需 API Key）
 
 ```sh
-node bench/compare.mjs                  # 从两份已发布的 JSON 生成四组对比表
+node bench/compare.mjs                  # 从三份已发布的 JSON 生成五组对比表
 ./bench/reproduce_longmem_s.sh --dry    # 必要时下载并校验数据，检查抽样
 ```
 
@@ -70,7 +70,7 @@ gtd close <id> --result "给 .grid-item 加 min-width: 0 解决。320px 和 768p
 - **每轮请求都有终点。** 前端向 API 项目请求修复并要求回复。API 可以提交结果，也可以把问题退回给直接发送方，两种操作都会结束原请求。回复不能继续追问，下一轮需要显式发起新请求。
 - **终端和脚本使用相同的项目权限。** 项目默认为 Worker，只能查看本项目的任务详情，任务列表隐藏发送方和线程 ID。Admin 可查看跨项目摘要并转发请求。任务详情、更新和关闭仍由所属项目管理。
 
-用户明确授权后，两个角色都可以执行 `gtd repos --grant-admin <alias>` 和 `gtd repos --revoke-admin <alias>`。授权要求写在 `gtd repos --help` 中，命令执行时不会弹出确认。用 `gtd --help` 查看当前角色。这些约定用于协作，不提供操作系统级的隔离。
+用户明确授权后，两个角色都可以执行 `gtd repos --grant-admin <alias>` 和 `gtd repos --revoke-admin <alias>`。授权要求写在 `gtd repos --help` 中，命令执行时不会弹出确认。`gtd --help` 会显示当前角色，并按角色展示对应的命令和选项。这些约定用于协作，不提供操作系统级的隔离。
 
 ## 安装
 
@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/uuirs/gtd/main/install.sh | sh
 
 脚本下载最新发布版，核对 SHA-256 校验值，然后检查安装脚本所在的 Shell 以及已安装的非交互式 Bash、Zsh 能否找到刚安装的 `gtd`。Agent 的 `PATH` 可能不同。
 
-脚本优先使用可写的 `/usr/local/bin`，其次依次检查 `~/.local/bin`、`~/bin`、`~/.cargo/bin`，选择第一个在 `PATH` 中且可写的目录。如果都不满足，就使用或创建 `~/.local/bin`。脚本不会调用 `sudo` 或修改 Shell 配置。要指定安装目录，把命令末尾的 `| sh` 换成 `| GTD_INSTALL_DIR="$HOME/bin" sh`。
+脚本默认安装到 `~/.local/bin`，不会调用 `sudo` 或修改 Shell 配置。如果 `~/.local/bin` 不在 `PATH` 中（或非交互式 Bash/Zsh 找不到），请将其加入 `PATH`（Zsh 可写入 `~/.zshenv`），或用 `sudo` 安装到 `/usr/local/bin`：把命令末尾的 `| sh` 换成 `| sudo GTD_INSTALL_DIR=/usr/local/bin sh`（也可以通过 `GTD_INSTALL_DIR` 指定其他目录）。
 
 使用代理时，请在运行整条命令前用 `export` 设置 `https_proxy` 或 `ALL_PROXY`。下载脚本、发布包和校验文件都使用 curl，并遵循 `NO_PROXY`。如果在 `~/.curlrc` 中指定了代理，它可能覆盖代理环境变量。
 

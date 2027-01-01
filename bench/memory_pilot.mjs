@@ -26,6 +26,7 @@ const { values: opt } = parseArgs({
     "probe-hint": { type: "boolean" },
     "no-early-stop": { type: "boolean" },
     "handoff-no-write": { type: "boolean" },
+    "handoff-write-hint": { type: "boolean" },
     gate: { type: "boolean" },
     resume: { type: "boolean" },
     arm: { type: "string", default: "all" },
@@ -147,6 +148,7 @@ const cfg = {
         stopAfter: 5,
         ...(opt["probe-hint"] ? { probeHint: true } : {}),
         ...(opt["handoff-no-write"] ? { handoffNoWrite: true } : {}),
+        ...(opt["handoff-write-hint"] ? { handoffWriteHint: true } : {}),
       }
     : {}),
   summaryPolicy,
@@ -423,7 +425,9 @@ async function run(arm) {
       const end =
         arm === "compact"
           ? "Keep this in session context."
-          : "Update your persistent notes concisely.";
+          : arm === "handoff" && opt["handoff-write-hint"]
+            ? "Update HANDOFF.md concisely; choose edit (to append/update) or write (to overwrite) as appropriate."
+            : "Update your persistent notes concisely.";
       const { messages } = await ask(
         tags,
         history(),

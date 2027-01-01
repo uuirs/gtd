@@ -29,6 +29,7 @@ GH_REV="d6dc8b50a2d9ac0c99485ea28fa5755c62414c34"
 
 CHECK=0
 NO_WRITE=0
+WRITE_HINT=0
 DRY=0
 RESUME=0
 OUT=""
@@ -38,6 +39,7 @@ PI_MOD="${PI_MODULE:-/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-ag
 for arg in "$@"; do
   case "$arg" in
     --handoff-no-write) NO_WRITE=1 ;;
+    --handoff-write-hint) WRITE_HINT=1 ;;
     --check) CHECK=1 ;;
     --dry) DRY=1 ;;
     --resume) RESUME=1 ;;
@@ -64,8 +66,15 @@ if (( DRY + CHECK + RESUME > 1 )); then
   exit 1
 fi
 
+if [[ "$NO_WRITE" -eq 1 && "$WRITE_HINT" -eq 1 ]]; then
+  echo "Choose only one of --handoff-no-write and --handoff-write-hint" >&2
+  exit 1
+fi
+
 if [[ "$NO_WRITE" -eq 1 ]]; then
   OUT="${OUT:-bench/results/longmem-s-50-handoff-nowrite-repro}"
+elif [[ "$WRITE_HINT" -eq 1 ]]; then
+  OUT="${OUT:-bench/results/longmem-s-50-handoff-write-hint-repro}"
 else
   OUT="${OUT:-bench/results/longmem-s-50-repro}"
 fi
@@ -145,6 +154,8 @@ RUN_ARGS=(
 )
 if [[ "$NO_WRITE" -eq 1 ]]; then
   RUN_ARGS+=(--arms handoff --handoff-no-write)
+elif [[ "$WRITE_HINT" -eq 1 ]]; then
+  RUN_ARGS+=(--arms handoff --handoff-write-hint)
 fi
 if [[ "$RESUME" -eq 1 ]]; then
   RUN_ARGS+=(--resume --skip-failed)

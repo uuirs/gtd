@@ -45,7 +45,7 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         add(
             "remove <project> [--with-tasks] | --orphan-attachments [--dry-run]",
             "Unregister a project or remove unreferenced attachments.",
-            "By default the project must have no tasks or return or reply routes.\n--with-tasks deletes its tasks, logs, unshared attachments and return or reply routes. Project directories are kept.\n--orphan-attachments deletes only files unreferenced by any task in the workspace, including closed tasks. Requires explicit user authorization.\n--dry-run previews the count and bytes without deleting files.",
+            "By default the project must have no tasks or return or reply routes.\n--with-tasks deletes its tasks, logs, unshared attachments and return or reply routes. Project directories are kept. Requires explicit user authorization.\n--orphan-attachments deletes only files unreferenced by any task in the workspace, including closed tasks. Requires explicit user authorization.\n--dry-run previews the count and bytes without deleting files.",
         );
     }
     add(
@@ -137,9 +137,6 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
                     println!("Forward external tasks blind to other projects only.");
                 }
                 "update" => println!("\n--by <label> optionally labels the author."),
-                "remove" => {
-                    println!("Coordinators can use --with-tasks only for their current project.")
-                }
                 "tasks" => println!(
                     "Use . for this project, -A for all projects, or --thread to filter by thread."
                 ),
@@ -155,6 +152,7 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
     println!("\nGLOBAL FLAGS:\n  --json  Machine-readable output    -h, --help    -V, --version");
     if mode == AccessMode::Admin {
         println!("  -A, --all-projects   List summaries only. Details and updates stay local.");
+        println!("  --root <dir>         Override the workspace directory");
     }
     Ok(())
 }

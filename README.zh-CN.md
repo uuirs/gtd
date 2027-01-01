@@ -73,6 +73,20 @@ gtd close <id> --result "给 .grid-item 加 min-width: 0 解决。320px 和 768p
 
 ## 安装
 
+**推荐安装方式，适用于 macOS（Apple 芯片）和 Linux（x86_64 或 ARM64）**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uuirs/gtd/main/install.sh | sh
+```
+
+脚本下载最新发布版，核对 SHA-256 校验值，然后检查安装脚本所在的 Shell 以及已安装的非交互式 Bash、Zsh 能否找到刚安装的 `gtd`。Agent 的 `PATH` 可能不同。
+
+脚本优先使用可写的 `/usr/local/bin`，其次依次检查 `~/.local/bin`、`~/bin`、`~/.cargo/bin`，选择第一个在 `PATH` 中且可写的目录。如果都不满足，就使用或创建 `~/.local/bin`。脚本不会调用 `sudo` 或修改 Shell 配置。要指定安装目录，把命令末尾的 `| sh` 换成 `| GTD_INSTALL_DIR="$HOME/bin" sh`。
+
+使用代理时，请在运行整条命令前用 `export` 设置 `https_proxy` 或 `ALL_PROXY`。下载脚本、发布包和校验文件都使用 curl，并遵循 `NO_PROXY`。如果在 `~/.curlrc` 中指定了代理，它可能覆盖代理环境变量。
+
+**通过 Cargo 安装**
+
 ```sh
 cargo install gtd --version 0.1.0 --locked
 ```

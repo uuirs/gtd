@@ -2,7 +2,22 @@
 set -eu
 
 REPO="uuirs/gtd"
-INSTALL_DIR="${GTD_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR=${GTD_INSTALL_DIR:-}
+if [ -z "$INSTALL_DIR" ]; then
+  for dir in /usr/local/bin "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
+    if [ "$dir" != /usr/local/bin ]; then
+      case ":${PATH}:" in
+        *":$dir:"*) ;;
+        *) continue ;;
+      esac
+    fi
+    if [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ]; then
+      INSTALL_DIR=$dir
+      break
+    fi
+  done
+  INSTALL_DIR=${INSTALL_DIR:-$HOME/.local/bin}
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -71,15 +86,28 @@ fi
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 mkdir -p "$INSTALL_DIR"
-chmod +x "${TMP_DIR}/gtd"
-mv "${TMP_DIR}/gtd" "${INSTALL_DIR}/gtd"
+binary=$INSTALL_DIR/gtd
+if [ -d "$binary" ] || [ -L "$binary" ]; then
+  echo "error: refusing to replace a directory or symlink at $binary. Set GTD_INSTALL_DIR to another directory." >&2
+  exit 1
+fi
+chmod 755 "${TMP_DIR}/gtd"
+mv -f "${TMP_DIR}/gtd" "$binary"
+version=$("$binary" --version)
+echo "Installed $version at $binary"
 
-echo "Installed $("${INSTALL_DIR}/gtd" --version) to ${INSTALL_DIR}/gtd"
+check_path() {
+  if [ -n "$2" ] && [ "$2" -ef "$binary" ]; then
+    echo "OK: $1 finds $binary"
+  else
+    echo "Warning: $1 resolves gtd to ${2:-nothing}. Put $INSTALL_DIR first on PATH." >&2
+  fi
+}
 
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *)
-    echo "Note: add ${INSTALL_DIR} to your PATH, e.g.:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-    ;;
-esac
+check_path "installer shell" "$(command -v gtd || :)"
+for shell in bash zsh; do
+  if command -v "$shell" >/dev/null 2>&1; then
+    resolved=$("$shell" -c 'command -v gtd' </dev/null || :)
+    check_path "non-interactive $shell" "$resolved"
+  fi
+done

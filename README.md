@@ -73,6 +73,20 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 
 ## Install
 
+**Recommended for macOS (Apple silicon) and Linux (x86_64 or ARM64)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uuirs/gtd/main/install.sh | sh
+```
+
+The installer downloads the latest release, verifies its SHA-256 checksum and checks which `gtd` the installer shell and non-interactive Bash and Zsh find, when available. An agent may have a different `PATH`.
+
+It uses `/usr/local/bin` if writable, then the first writable directory on your `PATH` among `~/.local/bin`, `~/bin` and `~/.cargo/bin`. Otherwise it creates or uses `~/.local/bin`. It never runs `sudo` or edits shell configuration. To choose a directory, replace `| sh` with `| GTD_INSTALL_DIR="$HOME/bin" sh`.
+
+For a proxy, export `https_proxy` or `ALL_PROXY` before running the pipeline. Both the initial download and the release downloads use curl and respect `NO_PROXY`. An explicit proxy in `~/.curlrc` can override proxy environment variables.
+
+**Install with Cargo**
+
 ```sh
 cargo install gtd --version 0.1.0 --locked
 ```

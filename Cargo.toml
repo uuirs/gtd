@@ -18,7 +18,6 @@ include = [
     "DESIGN.md",
     "docs/BENCHMARKS.md",
     "docs/DESIGN.md",
-    "docs/INVARIANTS.md",
     "src/**/*",
 ]
 

@@ -1056,7 +1056,13 @@ fn repos_admin_requires_explicit_alias_and_changes_coordinator_access() {
     fs::create_dir_all(&hq).unwrap();
     let run = |args: &[&str]| success(cli(&hq, &ws, args));
     run(&["init", "--dir"]);
-    assert!(!run(&["repos", "--help"]).contains("--grant-admin"));
+    let page = run(&["repos", "--help"]);
+    for flag in ["--grant-admin", "--revoke-admin"] {
+        assert!(page
+            .lines()
+            .any(|line| line.starts_with(flag)
+                && line.contains("Requires explicit user authorization.")));
+    }
     let path = ws.join("config.toml");
     let initial =
         "[policy]\nadmin_repos = [\n  \"other\",\n] # keep\n[runtime]\nmax_attachment_bytes = 42\n";

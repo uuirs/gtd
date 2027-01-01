@@ -68,7 +68,9 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 - **Revisions without amnesia.** Rewrite the checklist and the latest version comes first. `show --all` still has the original request, every revision and the evidence behind each one.
 - **Search across everything you've ever closed.** `gtd search "login timeout" --all --history` uses BM25 ranking in English and Chinese, or `--grep` for an exact `ERR_TIMEOUT`. `--all` adds closed tasks and `--history` adds superseded revisions. It runs in about 85 ms over 1,000 tasks.
 - **Each round ends explicitly.** The frontend requests a fix and a reply from the API project. The API project can return a result or ask the direct sender for clarification. Either action ends the request. A response cannot trigger another clarification. Another round takes a new request.
-- **Route work without opening it.** In non-interactive Admin mode, coordinators see summaries and can forward requests. They cannot directly read, edit or close another project's tasks. Role-specific help guides agents toward permitted actions. These CLI rules provide no OS-level file isolation.
+- **Project roles stay the same in terminals and scripts.** Every project starts as a Worker. Workers see their own tasks without sender aliases or thread IDs. Admin projects can inspect cross-project summaries and forward requests. Details, updates and closing stay with the owning project.
+
+Both roles can run `gtd repos --grant-admin <alias>` and `gtd repos --revoke-admin <alias>` with explicit user authorization. The CLI states this rule in `gtd repos --help` and runs without a confirmation prompt. Check the current role with `gtd --help`. These conventions guide cooperating agents and provide no OS-level isolation.
 
 ## Install
 

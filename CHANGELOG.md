@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Project roles now apply equally in terminals, PTYs and pipelines. The default is Worker. Existing Admin grants remain in effect. Full mode was removed, and legacy `restrict_non_tty`, `require_human_env` and `GTD_HUMAN` settings are ignored. Run task detail and update commands in the owning project.
+- Both roles can see the grant and revoke options in `gtd repos --help`. They require explicit user authorization by convention and remain non-interactive.
+
 ## 0.1.0
 
 First release of gtd, a task manager that helps people and AI agents hand off work across sessions and projects.

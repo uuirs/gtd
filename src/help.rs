@@ -28,23 +28,20 @@ fn commands(mode: AccessMode) -> Vec<Command> {
             "Register a Git project.",
             "Defaults to the current Git project.",
         );
-        add(
-            "repos",
-            "List projects, admin status and active task counts.",
-            "",
-        );
     } else {
         add(
             "init [--dir] [--name <alias>] [dir]",
             "Register a project.",
             "Defaults to the current Git project. --dir registers the exact directory, resolving symlinks.\n--name sets the project alias.\n\n  gtd init --dir --name notes ./notes",
         );
-        add(
-            "repos [--rename <old> <new> | --grant-admin <alias> | --revoke-admin <alias>]",
-            "List projects, admin status and active task counts.",
-            "--rename <old> <new>    Change a project alias. Requires explicit user authorization.\n--grant-admin <alias>   Grant coordinator access. Requires explicit user authorization.\n--revoke-admin <alias>  Revoke coordinator access. Requires explicit user authorization.",
-        );
-
+    }
+    add(
+        if worker { "repos [--grant-admin <alias> | --revoke-admin <alias>]" }
+        else { "repos [--rename <old> <new> | --grant-admin <alias> | --revoke-admin <alias>]" },
+        "List projects, admin status and active task counts.",
+        "--grant-admin <alias>   Grant coordinator access. Requires explicit user authorization.\n--revoke-admin <alias>  Revoke coordinator access. Requires explicit user authorization.",
+    );
+    if !worker {
         add(
             "remove <project> [--with-tasks] | --orphan-attachments [--dry-run]",
             "Unregister a project or remove unreferenced attachments.",
@@ -117,8 +114,7 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
     let list = commands(mode);
     let label = match mode {
         AccessMode::Worker => "Worker",
-        AccessMode::AdminNonTty => "Admin",
-        AccessMode::Full => "Full",
+        AccessMode::Admin => "Admin",
     };
     let header = format!("gtd {} [{label}]", env!("CARGO_PKG_VERSION"));
     if let Some(name) = topic {
@@ -132,17 +128,16 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
         }
         if mode != AccessMode::Worker {
             match name {
+                "repos" => println!("--rename <old> <new>    Change a project alias. Requires explicit user authorization."),
                 "ask" => {
                     println!("\n--reply-to <project> requests a reply elsewhere (repeatable).")
                 }
                 "forward" => {
                     println!("\n--no-inherit-reply clears inherited recipients before adding new ones.\n--reply-to <project> requests a reply elsewhere (repeatable).");
-                    if mode == AccessMode::AdminNonTty {
-                        println!("Forward external tasks blind to other projects only.");
-                    }
+                    println!("Forward external tasks blind to other projects only.");
                 }
                 "update" => println!("\n--by <label> optionally labels the author."),
-                "remove" if mode == AccessMode::AdminNonTty => {
+                "remove" => {
                     println!("Coordinators can use --with-tasks only for their current project.")
                 }
                 "tasks" => println!(
@@ -158,15 +153,8 @@ pub(super) fn print_help(mode: AccessMode, topic: Option<&str>) -> Result<(), St
         println!("  {:10} {}", cmd.name(), cmd.summary);
     }
     println!("\nGLOBAL FLAGS:\n  --json  Machine-readable output    -h, --help    -V, --version");
-    match mode {
-        AccessMode::Worker => {}
-        AccessMode::AdminNonTty => {
-            println!("  -A, --all-projects   List summaries only. Details and updates stay local.")
-        }
-        AccessMode::Full => println!("  -A, --all-projects   Use all projects"),
-    }
-    if mode == AccessMode::Full {
-        println!("  --root <dir>         Override the workspace directory");
+    if mode == AccessMode::Admin {
+        println!("  -A, --all-projects   List summaries only. Details and updates stay local.");
     }
     Ok(())
 }
@@ -177,11 +165,7 @@ mod tests {
 
     #[test]
     fn help_respects_access_modes() {
-        for mode in [
-            AccessMode::Worker,
-            AccessMode::AdminNonTty,
-            AccessMode::Full,
-        ] {
+        for mode in [AccessMode::Worker, AccessMode::Admin] {
             let list = commands(mode);
             let has = |name| list.iter().any(|c| c.name() == name);
             assert_eq!(has("remove"), mode != AccessMode::Worker);

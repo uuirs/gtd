@@ -43,8 +43,6 @@ fn command_help_is_local_and_does_not_initialize_storage() {
             "--dir",
             "--name",
             "--rename",
-            "--grant-admin",
-            "--revoke-admin",
             "--reply-to",
             "--no-inherit-reply",
             "--by",
@@ -70,6 +68,7 @@ fn hidden_worker_flags_still_work_and_other_modes_document_them() {
     let invoke = |dir: &str, args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_gtd"))
             .current_dir(base.join(dir))
+            .env("GTD_HUMAN", "1")
             .arg("--root")
             .arg(&root)
             .args(args)
@@ -143,14 +142,7 @@ fn hidden_worker_flags_still_work_and_other_modes_document_them() {
         let out = invoke("worker", &args);
         assert!(!out.status.success());
         let err = String::from_utf8(out.stderr).unwrap();
-        for flag in [
-            "--by",
-            "--reply-to",
-            "--no-inherit-reply",
-            "--rename",
-            "--grant-admin",
-            "--revoke-admin",
-        ] {
+        for flag in ["--by", "--reply-to", "--no-inherit-reply", "--rename"] {
             assert!(!err.contains(flag), "{err}");
         }
     }
@@ -159,6 +151,7 @@ fn hidden_worker_flags_still_work_and_other_modes_document_them() {
         "[policy]\nrestrict_non_tty = false\n",
     )
     .unwrap();
-    check("worker", "Full");
+    assert!(run("worker", &["--help"]).contains("[Worker]"));
+    assert!(!invoke("worker", &["tasks", "-A"]).status.success());
     std::fs::remove_dir_all(base).unwrap();
 }

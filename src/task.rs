@@ -2082,12 +2082,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn large_index_read_once_per_command() {
-        let root = env::temp_dir().join(format!("gtd_single_read_{}", std::process::id()));
-        register(&root, &["sample"]);
-        fs::write(
-            root.join("config.toml"),
-            "[policy]\nrestrict_non_tty = false\n",
-        )
+        let Some(base) =
+            crate::isolated_test_cwd("task::tests::large_index_read_once_per_command", "sample")
+        else {
+            return;
+        };
+        let root = base.join("workspace");
+        crate::run(vec![
+            "--root".into(),
+            root.to_string_lossy().into_owned(),
+            "init".into(),
+            "--dir".into(),
+        ])
         .unwrap();
         let proof = root.join("proof.txt");
         fs::write(&proof, "done").unwrap();
@@ -2110,14 +2116,14 @@ mod tests {
         };
         let id = "00270f"; // Last of 10,000 tasks.
         once(&["repos"]);
-        once(&["-A", "tasks", "--limit", "2", "--offset", "5"]);
-        once(&["-A", "show", id, "--content"]);
-        once(&["-A", "update", id, "--start"]);
-        once(&["-A", "update", id, "note"]);
-        once(&["-A", "update", id, "--content", "old"]);
-        once(&["-A", "update", id, "--patch", "@@\n-old\n+new"]);
-        once(&["-A", "search", "new", "--grep"]);
-        once(&["-A", "close", id, "--attach", proof.to_str().unwrap()]);
+        once(&["tasks", "--limit", "2", "--offset", "5"]);
+        once(&["show", id, "--content"]);
+        once(&["update", id, "--start"]);
+        once(&["update", id, "note"]);
+        once(&["update", id, "--content", "old"]);
+        once(&["update", id, "--patch", "@@\n-old\n+new"]);
+        once(&["search", "new", "--grep"]);
+        once(&["close", id, "--attach", proof.to_str().unwrap()]);
         let tasks = load_tasks(&root).unwrap();
         assert_eq!(tasks.len(), 10_000);
         assert_eq!(tasks.last().unwrap().status, TaskStatus::Done);

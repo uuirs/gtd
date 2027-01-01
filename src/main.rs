@@ -10,7 +10,7 @@ mod task;
 mod time;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,29 +169,16 @@ fn default_gtd_root() -> PathBuf {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccessMode {
-    Full,
-    AdminNonTty,
+    Admin,
     Worker,
 }
 
 fn detect_access_mode(cfg: &Config, root: &Path) -> AccessMode {
-    let is_tty = io::stdout().is_terminal();
-    let has_human_env = env::var("GTD_HUMAN").ok().as_deref() == Some("1");
-    let is_human = if cfg.policy.require_human_env {
-        is_tty && has_human_env
-    } else if cfg.policy.restrict_non_tty {
-        is_tty
-    } else {
-        true
-    };
-    if is_human {
-        return AccessMode::Full;
-    }
     if !cfg.policy.admin_repos.is_empty() {
         if let Ok(cwd) = env::current_dir() {
             if let Ok(Some(entry)) = project_for_dir(root, &cwd, false) {
                 if cfg.policy.admin_repos.contains(&entry.name) && !entry.redirected() {
-                    return AccessMode::AdminNonTty;
+                    return AccessMode::Admin;
                 }
             }
         }
@@ -257,10 +244,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
     let mode = detect_access_mode(&cfg, &opts.root);
     let restricted = mode == AccessMode::Worker;
     if restricted && opts.all_projects {
-        return Err(
-            "'-A/--all-projects' is disabled in non-interactive mode (policy.restrict_non_tty)"
-                .to_string(),
-        );
+        return Err("'-A/--all-projects' is disabled in worker mode".to_string());
     }
 
     match positional[0].as_str() {
@@ -269,7 +253,7 @@ fn run(raw_args: Vec<String>) -> Result<(), String> {
         "ask" => cmd_ask(&opts, &cfg, &positional[1..], mode),
         "forward" => cmd_forward(&opts, &positional[1..], mode),
         "show" => cmd_show(&opts, &positional[1..], mode),
-        "search" => cmd_search(&opts, &positional[1..], mode),
+        "search" => cmd_search(&opts, &positional[1..]),
         "tasks" => cmd_tasks(&opts, &positional[1..], mode),
         "update" => cmd_update(&opts, &positional[1..], mode),
         "close" => cmd_close(&opts, &cfg, &positional[1..], mode),
@@ -768,7 +752,7 @@ fn cmd_remove(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         return Err(usage.into());
     }
     validate_project_name(name)?;
-    if with_tasks && mode == AccessMode::AdminNonTty {
+    if with_tasks {
         enforce_restricted_repo_target(&opts.root, name, "remove --with-tasks")?;
     }
     let removed = task::remove_project(&opts.root, name, with_tasks)?;
@@ -825,9 +809,9 @@ fn cmd_ask(
         if question.is_empty() || question.iter().any(|arg| arg.starts_with('-')) {
             return Err("usage: gtd ask --back <id> <question...>".into());
         }
-        let scope = resolve_task_scope(opts, mode, "ask")?;
+        let scope = resolve_task_scope(opts, "ask")?;
         let outcome = close_task(
-            TaskEdit::new(&opts.root, id, scope.as_deref()),
+            TaskEdit::new(&opts.root, id, Some(&scope)),
             CloseResolution::AskBack,
             Some(question.join(" ")),
             Vec::new(),
@@ -896,10 +880,7 @@ fn cmd_ask(
             }
             "--thread" => {
                 if mode == AccessMode::Worker {
-                    return Err(
-                        "'--thread' is disabled in worker mode (policy.restrict_non_tty)"
-                            .to_string(),
-                    );
+                    return Err("'--thread' is disabled in worker mode".to_string());
                 }
                 idx += 1;
                 let val = args
@@ -1060,13 +1041,12 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
             };
             Some(entry.name.clone())
         }
-        AccessMode::AdminNonTty => {
+        AccessMode::Admin => {
             let entry = cwd_entry.ok_or("cannot access repo outside the coordinator project")?;
             // An incoming blind copy would become readable with local show.
             // Scope the source under the same lock that creates the copy.
             targets.contains(&entry.name).then_some(entry.name)
         }
-        AccessMode::Full => None,
     };
 
     let outcome = forward_task(
@@ -1122,23 +1102,15 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
     Ok(())
 }
 
-fn resolve_task_scope(
-    opts: &GlobalOpts,
-    mode: AccessMode,
-    cmd_name: &str,
-) -> Result<Option<String>, String> {
+fn resolve_task_scope(opts: &GlobalOpts, cmd_name: &str) -> Result<String, String> {
     if opts.all_projects {
-        if mode != AccessMode::Full {
-            return Err(format!(
-                "'-A/--all-projects' is not allowed on '{cmd_name}' in non-interactive mode (admin can list titles via `tasks -A` only)"
-            ));
-        }
-        return Ok(None);
+        return Err(format!(
+            "'-A/--all-projects' is not allowed on '{cmd_name}' (admin can list summaries via `tasks -A` only)"
+        ));
     }
-    let entry = try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
-        "outside a Git repository or registered directory; pass -A/--all-projects".to_string()
-    })?;
-    Ok(Some(entry.name))
+    try_resolve_project_from_cwd(&opts.root)?
+        .map(|entry| entry.name)
+        .ok_or_else(|| "outside a Git repository or registered directory".to_string())
 }
 
 fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
@@ -1173,8 +1145,8 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
     }
     let id =
         id.ok_or_else(|| "usage: gtd show <id> [--content|--all] [--export [dir]]".to_string())?;
-    let scope = resolve_task_scope(opts, mode, "show")?;
-    let item = get_task(&opts.root, &id, scope.as_deref())?;
+    let scope = resolve_task_scope(opts, "show")?;
+    let item = get_task(&opts.root, &id, Some(&scope))?;
     let progress = load_progress(&opts.root, &item.id)?;
     let view = project_current_view(&item, &progress);
     let current_content = render_current_content(&item, &progress);
@@ -1334,7 +1306,7 @@ fn enforce_restricted_repo_target(root: &Path, req: &str, cmd_name: &str) -> Res
     Ok(())
 }
 
-fn cmd_search(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
+fn cmd_search(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut query_parts: Vec<String> = Vec::new();
     let mut grep_mode = false;
     let mut case_sensitive = false;
@@ -1371,13 +1343,13 @@ fn cmd_search(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         );
     }
 
-    let scope = resolve_task_scope(opts, mode, "search")?;
+    let scope = resolve_task_scope(opts, "search")?;
     let projects = ProjectIndex::load(&opts.root)?;
     let all_items = task::load_tasks_with_index(&opts.root, &projects)?;
     let filtered: Vec<_> = all_items
         .into_iter()
         .filter(|it| {
-            let proj_ok = scope.as_deref().is_none_or(|p| p == it.project);
+            let proj_ok = scope == it.project;
             let status_ok = opts.all || !it.status.is_closed();
             proj_ok && status_ok
         })
@@ -1474,10 +1446,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
             "--open" => open_only = true,
             "--thread" => {
                 if restricted {
-                    return Err(
-                        "'--thread' is disabled in worker mode (policy.restrict_non_tty)"
-                            .to_string(),
-                    );
+                    return Err("'--thread' is disabled in worker mode".to_string());
                 }
                 idx += 1;
                 let val = args
@@ -1526,10 +1495,12 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         || filter_proj.as_deref() == Some(".")
         || (filter_proj.is_none() && !opts.all_projects)
     {
-        Some(try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| if sent {
-            "--sent requires a current Git project or registered directory".to_string()
-        } else {
-            "outside a Git repository or registered directory; pass <project> or -A/--all-projects".to_string()
+        Some(try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
+            if sent {
+                "--sent requires a current Git project or registered directory".to_string()
+            } else {
+                "outside a Git repository or registered directory".to_string()
+            }
         })?)
     } else {
         None
@@ -1764,8 +1735,8 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         None
     };
 
-    let scope = resolve_task_scope(opts, mode, "update")?;
-    let mut edit = TaskEdit::new(&opts.root, &id, scope.as_deref());
+    let scope = resolve_task_scope(opts, "update")?;
+    let mut edit = TaskEdit::new(&opts.root, &id, Some(&scope));
     let projects = ProjectIndex::load(&opts.root)?;
     let target_task = edit.preflight(&projects)?;
     let repo_dir = repo_dir_for_project(&opts.root, &projects, &target_task.project);
@@ -1933,8 +1904,8 @@ fn cmd_close(
         "usage: gtd close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]..."
             .to_string()
     })?;
-    let scope = resolve_task_scope(opts, mode, "close")?;
-    let mut edit = TaskEdit::new(&opts.root, &id, scope.as_deref());
+    let scope = resolve_task_scope(opts, "close")?;
+    let mut edit = TaskEdit::new(&opts.root, &id, Some(&scope));
     if !attach_paths.is_empty() {
         edit.preflight(&ProjectIndex::load(&opts.root)?)?;
     }
@@ -1989,6 +1960,32 @@ fn find_project(root: &Path, name: &str) -> Result<ProjectEntry, String> {
     Ok(entry)
 }
 
+// Run cwd-sensitive unit tests in their own process to avoid changing the
+// working directory of other tests in the same test binary.
+#[cfg(test)]
+fn isolated_test_cwd(test: &str, relative: &str) -> Option<std::path::PathBuf> {
+    if let Some(base) = env::var_os("GTD_TEST_CWD_ROOT") {
+        return Some(base.into());
+    }
+    let base = env::temp_dir().join(format!(
+        "gtd-{}-{}",
+        test.replace("::", "-"),
+        std::process::id()
+    ));
+    fs::create_dir(&base).unwrap();
+    let dir = base.join(relative);
+    fs::create_dir_all(&dir).unwrap();
+    let status = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("GTD_TEST_CWD_ROOT", &base)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    fs::remove_dir_all(base).unwrap();
+    assert!(status.success());
+    None
+}
+
 #[cfg(test)]
 mod integration_tests {
     use super::*;
@@ -1997,8 +1994,12 @@ mod integration_tests {
 
     #[test]
     fn test_end_to_end_tasks() {
-        let base = env::temp_dir().join(format!("gtd_e2e_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let Some(base) = isolated_test_cwd(
+            "integration_tests::test_end_to_end_tasks",
+            "repos/nested/sample_repo",
+        ) else {
+            return;
+        };
         let gtd_root = base.join("gtd_ws");
         let repos_parent = base.join("repos");
         let repo_dir = repos_parent.join("nested").join("sample_repo");
@@ -2056,8 +2057,7 @@ mod integration_tests {
         assert!(gtd_root.join("config.toml").exists());
         assert!(gtd_root.join("projects.toml").exists());
         let cfg_file = gtd_root.join("config.toml");
-        let custom_cfg =
-            "# custom\n[runtime]\nmax_attachment_bytes = 3000\n\n[policy]\nrestrict_non_tty = false\n";
+        let custom_cfg = "# custom\n[runtime]\nmax_attachment_bytes = 3000\n\n";
         fs::write(&cfg_file, custom_cfg).unwrap();
         run(vec![
             "--root".into(),
@@ -2137,6 +2137,14 @@ mod integration_tests {
             .unwrap()
             .is_none());
 
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "repos".into(),
+            "--grant-admin".into(),
+            "sample_repo".into(),
+        ])
+        .unwrap();
         // 7. Flat task coordination: ask, tasks, update, release, close
         run(vec![
             "--root".into(),
@@ -2170,7 +2178,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "show".into(),
             tid1.clone(),
             "--json".into(),
@@ -2181,7 +2188,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "update".into(),
             tid1.clone(),
             "--start".into(),
@@ -2198,7 +2204,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "update".into(),
             tid1.clone(),
             "halfway".into(),
@@ -2209,7 +2214,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "update".into(),
             tid1.clone(),
             "--release".into(),
@@ -2226,7 +2230,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "update".into(),
             tid1.clone(),
             "--start".into(),
@@ -2241,7 +2244,6 @@ mod integration_tests {
         run(vec![
             "--root".into(),
             root_str.clone(),
-            "-A".into(),
             "close".into(),
             tid1.clone(),
             "--result".into(),
@@ -2331,13 +2333,16 @@ mod integration_tests {
         assert!(validate_project_name("../escape").is_err());
         assert!(validate_project_name("a/b").is_err());
 
-        // 9. Policy: restrict_non_tty / require_human_env allows repos but blocks -A, remove and cross-repo task reads
-        fs::write(
-            &cfg_file,
-            "[policy]\nrequire_human_env = true\nadmin_repos = [\"hq\"]\n",
-        )
+        // Revoking the current project immediately restores Worker restrictions.
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "repos".into(),
+            "--revoke-admin".into(),
+            "sample_repo".into(),
+        ])
         .unwrap();
-        if env::var("GTD_HUMAN").ok().as_deref() != Some("1") {
+        {
             assert!(run(vec!["--root".into(), root_str.clone(), "repos".into()]).is_ok());
             assert!(run(vec![
                 "--root".into(),
@@ -2369,8 +2374,6 @@ mod integration_tests {
             ])
             .is_err());
         }
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2530,7 +2533,7 @@ mod integration_tests {
             all: false,
             all_projects: false,
         };
-        // AdminNonTty can filter global board by --thread, while Worker cannot
+        // Admin can filter global board by --thread, while Worker cannot
         let admin_all_opts = GlobalOpts {
             root: gtd_root.clone(),
             json: true,
@@ -2540,7 +2543,7 @@ mod integration_tests {
         cmd_tasks(
             &admin_all_opts,
             &["--thread".into(), t.id.clone()],
-            AccessMode::AdminNonTty,
+            AccessMode::Admin,
         )
         .unwrap();
         assert!(cmd_tasks(

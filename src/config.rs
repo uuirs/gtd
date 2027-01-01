@@ -7,11 +7,7 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"# GTD configuration (all sections and f
 max_attachment_bytes = 20971520
 
 [policy]
-# Restrict non-interactive (non-TTY, e.g. Agent GUI/CLI) invocations to single-repo worker mode
-# (disables -A/--all-projects and remove), except inside projects whose aliases are listed in admin_repos.
-restrict_non_tty = true
-# When true, even PTY/TTY invocations default to restricted mode unless GTD_HUMAN=1 is set.
-require_human_env = false
+# Only registered projects listed here receive coordinator access.
 admin_repos = []
 "#;
 
@@ -28,21 +24,9 @@ impl Default for RuntimeConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolicyConfig {
-    pub restrict_non_tty: bool,
-    pub require_human_env: bool,
     pub admin_repos: Vec<String>,
-}
-
-impl Default for PolicyConfig {
-    fn default() -> Self {
-        Self {
-            restrict_non_tty: true,
-            require_human_env: false,
-            admin_repos: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -229,12 +213,6 @@ fn parse_with_layout(content: &str) -> Result<(Config, PolicyLayout), String> {
             ("runtime", "max_attachment_bytes") => {
                 cfg.runtime.max_attachment_bytes = parse_u64(&val, line_no)?;
             }
-            ("policy", "restrict_non_tty") => {
-                cfg.policy.restrict_non_tty = parse_bool(&val, line_no)?;
-            }
-            ("policy", "require_human_env") => {
-                cfg.policy.require_human_env = parse_bool(&val, line_no)?;
-            }
             ("policy", "admin_repos") => {
                 layout.admin_lines = Some(line_no - 1..idx);
                 let repos = parse_string_array(&val, line_no)?;
@@ -289,14 +267,6 @@ fn has_closing_bracket(s: &str) -> bool {
         }
     }
     false
-}
-
-fn parse_bool(val: &str, line_no: usize) -> Result<bool, String> {
-    match val {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(format!("expected boolean on line {line_no}: {val}")),
-    }
 }
 
 fn parse_u64(val: &str, line_no: usize) -> Result<u64, String> {

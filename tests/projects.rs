@@ -1480,8 +1480,7 @@ fn update_start_if_open_enforces_single_claim() {
     assert!(!second.status.success());
     let second_err = String::from_utf8(second.stderr).unwrap();
     assert!(
-        second_err.contains("\"code\": \"already_in_progress\"")
-            && second_err.contains("agent-a"),
+        second_err.contains("\"code\": \"already_in_progress\"") && second_err.contains("agent-a"),
         "{second_err}"
     );
     let shown = success(cli(&dir, &ws, &["show", id]));

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Removed implicit Git auto-registration on ordinary commands so temporary checkouts and separate clones never pollute the workspace registry. Unregistered Git repositories now fail with `not_found` and instruct callers to obtain explicit user authorization before running `gtd init`. Linked Git worktrees of an already registered repository continue to resolve automatically, while separate clones register as distinct projects.
+- Added `gtd update <id> --start --if-open` for atomic compare-and-swap claims under the task lock. If the task is already in progress (regardless of owner), it fails with `already_in_progress` without modifying the index or appending any note. Using `--if-open` without `--start` fails with `invalid_argument`.
+- Documented explicit registration, linked worktree vs. separate clone behavior, and `--start --if-open` in `gtd init --help`, `gtd update --help`, `AGENTS.md`, `docs/DESIGN.md`, and both READMEs.
+
 ## 0.2.0
 
 - Project roles now apply equally in terminals, PTYs and pipelines. The default is Worker. Existing Admin grants remain in effect. Full mode was removed, and legacy `restrict_non_tty`, `require_human_env` and `GTD_HUMAN` settings are ignored. Run task detail and update commands in the owning project.

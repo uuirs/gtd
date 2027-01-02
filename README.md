@@ -63,7 +63,7 @@ In practice you won't type these commands. You tell your agent "leave the sideba
 
 ## What a task gives you that a note can't
 
-- **Atomic claims and file locks.** Concurrent agents in the same project or across linked worktrees serialize through OS file locks and atomic file writes. If multiple sessions run `gtd update <id> --start` on the same task, only one claims it; a crashed process releases its lock automatically.
+- **Atomic claims and file locks.** Concurrent agents in the same project or across linked worktrees serialize through OS file locks and atomic file writes. If multiple sessions run `gtd update <id> --start --if-open` on the same task, only one claims it and the rest get a conflict error; a crashed process releases its lock automatically.
 - **Staleness checks.** In Git projects, each update records commit, branch and working tree state. `show` lists the commits and files that changed since, so the next agent re-checks old findings instead of trusting them.
 - **Revisions without amnesia.** Rewrite the checklist and the latest version comes first. `show --all` still has the original request, every revision and the evidence behind each one.
 - **Search across everything you've ever closed.** `gtd search "login timeout" --all --history` uses BM25 ranking in English and Chinese, or `--grep` for an exact `ERR_TIMEOUT`. `--all` adds closed tasks and `--history` adds superseded revisions. It runs in about 85 ms over 1,000 tasks.
@@ -89,10 +89,10 @@ For a proxy, export `https_proxy` or `ALL_PROXY` before running the pipeline. Bo
 **Install with Cargo**
 
 ```sh
-cargo install gtd --version 0.1.0 --locked
+cargo install gtd --version 0.2.1 --locked
 ```
 
-Prebuilt binaries for macOS on Apple silicon, Linux x86_64 (musl) and Linux ARM64 (GNU) are on [GitHub Releases](https://github.com/uuirs/gtd/releases/tag/v0.1.0). Verify the archive against `SHA256SUMS.txt`, extract it and put `gtd` on your `PATH`.
+Prebuilt binaries for macOS on Apple silicon, Linux x86_64 (musl) and Linux ARM64 (GNU) are on [GitHub Releases](https://github.com/uuirs/gtd/releases/tag/v0.2.1). Verify the archive against `SHA256SUMS.txt`, extract it and put `gtd` on your `PATH`.
 
 Single binary, Rust std only. No account, daemon or sync service. Tasks live in `~/.gtd`, or wherever `GTD_ROOT` points, never in your repository.
 
@@ -102,6 +102,6 @@ Make sure the agent can run `gtd` in the project directory, then add this to `AG
 
 > Use gtd for work that needs another session or project. Before taking over, check active tasks in the current project and verify recent notes against the code. Keep the existing task ID and record attempts, evidence and the next check. Release a task only when handing it back to the queue. Verify the result before closing. Use the gtd CLI for all task access.
 
-Git projects are discovered automatically and linked worktrees share a queue. Ordinary directories can be registered with `gtd init --dir`. Add `--json` to any command for automation.
+Register a Git project once with `gtd init` (linked worktrees share its queue automatically; separate clones are distinct projects). Ordinary directories can be registered with `gtd init --dir`. Add `--json` to any command for automation.
 
 [Design](docs/DESIGN.md) · [Benchmarks](docs/BENCHMARKS.md) · [Agent guidance](AGENTS.md) · [MIT license](LICENSE)

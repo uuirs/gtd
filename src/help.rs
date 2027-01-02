@@ -26,13 +26,13 @@ fn commands(mode: AccessMode) -> Vec<Command> {
         add(
             "init [dir]",
             "Register a Git project.",
-            "Defaults to the current Git project.",
+            "Defaults to the current Git project. Requires explicit user authorization.\nLinked Git worktrees share the main project; separate clones are registered as distinct projects.",
         );
     } else {
         add(
             "init [--dir] [--name <alias>] [dir]",
             "Register a project.",
-            "Defaults to the current Git project. --dir registers the exact directory, resolving symlinks.\n--name sets the project alias.\n\n  gtd init --dir --name notes ./notes",
+            "Defaults to the current Git project. Requires explicit user authorization.\nLinked Git worktrees share the main project; separate clones are registered as distinct projects.\n--dir registers the exact directory, resolving symlinks.\n--name sets the project alias.\n\n  gtd init --dir --name notes ./notes",
         );
     }
     add(
@@ -87,12 +87,12 @@ fn commands(mode: AccessMode) -> Vec<Command> {
     );
     add(
         if worker {
-            "update <id> [note...|--stdin] [--content|--patch] [--start|--release]"
+            "update <id> [note...|--stdin] [--content|--patch] [--start [--if-open]|--release]"
         } else {
-            "update <id> [note...|--stdin] [--content|--patch] [--by <label>] [--start|--release]"
+            "update <id> [note...|--stdin] [--content|--patch] [--by <label>] [--start [--if-open]|--release]"
         },
         "Append a note, revise content, start work or hand it off.",
-        "A plain update appends a nonempty note without changing status or owner.\n--content replaces the unified current content as an append-only revision (read `gtd show <id> --content` first; prefer --patch for targeted edits).\n--patch applies a context-matched unified diff to the current content (read `gtd show <id> --content` first).\n--start moves open work to in progress and sets the owner. --release returns it to open and clears the owner.\nIf already in that state, show the previous update time and append only a supplied note.\n\n  gtd update a3f9c2 --start\n  gtd update a3f9c2 \"Reproduced the timeout.\"\n  gtd update a3f9c2 --patch --stdin\n  gtd update a3f9c2 --release \"Test added. Fix the timeout next.\"",
+        "A plain update appends a nonempty note without changing status or owner.\n--content replaces the unified current content as an append-only revision (read `gtd show <id> --content` first; prefer --patch for targeted edits).\n--patch applies a context-matched unified diff to the current content (read `gtd show <id> --content` first).\n--start moves open work to in progress and sets the owner. --start --if-open fails with a conflict if the task is already in progress.\n--release returns it to open and clears the owner.\nIf already in that state (without --if-open), show the previous update time and append only a supplied note.\n\n  gtd update a3f9c2 --start\n  gtd update a3f9c2 --start --if-open\n  gtd update a3f9c2 \"Reproduced the timeout.\"\n  gtd update a3f9c2 --patch --stdin\n  gtd update a3f9c2 --release \"Test added. Fix the timeout next.\"",
     );
     add(
         "close <id> [--reject|--blocked] [--result <text>|--stdin] [--attach <file>]...",

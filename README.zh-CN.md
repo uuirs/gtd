@@ -63,7 +63,7 @@ gtd close <id> --result "给 .grid-item 加 min-width: 0 解决。320px 和 768p
 
 ## 任务能做到、笔记做不到的事
 
-- **原子认领与文件锁。** 同一项目或关联 worktree 下的并发 Agent 通过操作系统文件锁和原子写入串行更新。多个会话同时对同一条任务执行 `gtd update <id> --start`，只有一个能成功认领；进程意外退出时锁会自动释放，不会写花队列。
+- **原子认领与文件锁。** 同一项目或关联 worktree 下的并发 Agent 通过操作系统文件锁和原子写入串行更新。多个会话同时对同一条任务执行 `gtd update <id> --start --if-open`，只有一个能成功认领，其余会收到冲突错误；进程意外退出时锁会自动释放，不会写花队列。
 - **识别过时信息。** 在 Git 项目中，每次更新都会记录提交、分支和工作区状态。`show` 会列出之后变化的提交和文件，让下一个 Agent 重新核实旧结论，而不是直接相信。
 - **修订而不失忆。** 重写清单后，最新版本排在最前；`show --all` 仍保留原始请求、每次修订和背后的证据。
 - **搜索所有关闭过的任务。** `gtd search "登录超时" --all --history` 用 BM25 按相关性排序，支持中英文；`--grep` 可精确匹配 `ERR_TIMEOUT`。`--all` 包含已关闭任务，`--history` 包含旧版本内容。1,000 条任务约 85 ms。
@@ -89,10 +89,10 @@ curl -fsSL https://raw.githubusercontent.com/uuirs/gtd/main/install.sh | sh
 **通过 Cargo 安装**
 
 ```sh
-cargo install gtd --version 0.1.0 --locked
+cargo install gtd --version 0.2.1 --locked
 ```
 
-也可从 [GitHub Releases](https://github.com/uuirs/gtd/releases/tag/v0.1.0) 下载 macOS（Apple 芯片）、Linux x86_64（musl）或 Linux ARM64（GNU）预编译包。用 `SHA256SUMS.txt` 核对后解压，把 `gtd` 放进 `PATH`。
+也可从 [GitHub Releases](https://github.com/uuirs/gtd/releases/tag/v0.2.1) 下载 macOS（Apple 芯片）、Linux x86_64（musl）或 Linux ARM64（GNU）预编译包。用 `SHA256SUMS.txt` 核对后解压，把 `gtd` 放进 `PATH`。
 
 单个二进制，仅依赖 Rust 标准库。无需账号、后台服务或云同步。任务保存在 `~/.gtd`（或 `GTD_ROOT` 指定的位置），永远不进你的仓库。
 
@@ -102,6 +102,6 @@ cargo install gtd --version 0.1.0 --locked
 
 > 用 gtd 记录需要跨会话接续或交给其他项目的工作。接手前先查看当前项目的活跃任务，核实最近的记录和代码变化。沿用已有任务 ID，记录尝试、证据和下一步。只有明确交回队列时才释放任务，验证完成后再关闭。所有任务读写都通过 gtd CLI 完成。
 
-Git 项目自动识别，关联工作树共用任务队列；普通目录可用 `gtd init --dir` 注册。任何命令加 `--json` 即可供自动化使用。
+Git 项目用 `gtd init` 注册一次即可（关联工作树自动共用任务队列；独立 clone 视为单独项目）；普通目录可用 `gtd init --dir` 注册。任何命令加 `--json` 即可供自动化使用。
 
 [设计](docs/DESIGN.md) · [基准测试](docs/BENCHMARKS.md) · [Agent 使用指引](AGENTS.md) · [MIT 许可证](LICENSE)

@@ -1412,12 +1412,14 @@ fn append_progress_entry(root: &Path, id: &str, entry: &ProgressEntry) -> Result
 }
 
 /// Append notes and real transitions under the task lock. A retry alone is read-only.
+/// When `if_open` is true with `ProgressEvent::Start`, fail without writing if the task is not open.
 pub fn record_progress(
     edit: TaskEdit<'_>,
     owner: Option<&str>,
     note: Option<String>,
     anchor: Option<CodeAnchor>,
     action: ProgressEvent,
+    if_open: bool,
 ) -> Result<ProgressOutcome, String> {
     let root = edit.root;
     let cleaned_note = normalize_optional_text(note);
@@ -1436,6 +1438,17 @@ pub fn record_progress(
         ..
     } = edit.lock()?;
     let current = &mut items[pos];
+    if if_open && action == ProgressEvent::Start && current.status != TaskStatus::Open {
+        let owner_suffix = current
+            .owner
+            .as_deref()
+            .map(|o| format!(" (owner: {o})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "task '{}' is already in progress{owner_suffix}",
+            current.id
+        ));
+    }
     let event = match (current.status, action) {
         (TaskStatus::Open, ProgressEvent::Start) => ProgressEvent::Start,
         (TaskStatus::InProgress, ProgressEvent::Release) => ProgressEvent::Release,
@@ -2156,7 +2169,7 @@ mod tests {
         edit.preflight(&projects).unwrap();
         let extra = old.replace("abc123", "def456");
         crate::atomic_write(&path, &format!("{extra}{old}")).unwrap();
-        record_progress(edit, Some("owner"), None, None, ProgressEvent::Start).unwrap();
+        record_progress(edit, Some("owner"), None, None, ProgressEvent::Start, false).unwrap();
         let items = load_tasks(&root).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].status, TaskStatus::Open);
@@ -2271,6 +2284,7 @@ mod tests {
             Some("start auth refactor".into()),
             Some(anchor1.clone()),
             ProgressEvent::Start,
+            true,
         )
         .unwrap();
         assert_eq!(p1.task.status, TaskStatus::InProgress);
@@ -2278,6 +2292,29 @@ mod tests {
         assert!(p1.started);
         assert_eq!(p1.entry.as_ref().unwrap().event, ProgressEvent::Start);
         assert_eq!(p1.entry.as_ref().unwrap().anchor, Some(anchor1.clone()));
+        // --if-open rejects a second --start (same or different owner) without appending a note
+        let conflict_other = record_progress(
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
+            Some("other-agent"),
+            Some("should not be appended".into()),
+            None,
+            ProgressEvent::Start,
+            true,
+        )
+        .unwrap_err();
+        assert!(conflict_other.contains("is already in progress"));
+        assert!(conflict_other.contains("codex"));
+        let conflict_same = record_progress(
+            TaskEdit::new(&dir, &t1.id, Some("sam")),
+            Some("codex"),
+            None,
+            None,
+            ProgressEvent::Start,
+            true,
+        )
+        .unwrap_err();
+        assert!(conflict_same.contains("is already in progress"));
+        assert_eq!(load_progress(&dir, &t1.id).unwrap().len(), 1);
         // Cross-project progress is rejected
         assert!(record_progress(
             TaskEdit::new(&dir, &t1.id, Some("other")),
@@ -2285,6 +2322,7 @@ mod tests {
             None,
             None,
             ProgressEvent::Start,
+            false,
         )
         .is_err());
 
@@ -2296,6 +2334,7 @@ mod tests {
             Some("migrated middleware\nleft unit tests".into()),
             None,
             ProgressEvent::Progress,
+            false,
         )
         .unwrap();
         assert!(!p2.started);
@@ -2308,6 +2347,7 @@ mod tests {
             Some("pausing for hotfix".into()),
             None,
             ProgressEvent::Release,
+            false,
         )
         .unwrap();
         assert_eq!(r1.task.status, TaskStatus::Open);
@@ -2339,6 +2379,7 @@ mod tests {
             None,
             None,
             ProgressEvent::Start,
+            true,
         )
         .unwrap();
         assert!(p3.started);
@@ -2381,6 +2422,7 @@ mod tests {
             None,
             None,
             ProgressEvent::Start,
+            false,
         )
         .is_err());
 
@@ -2457,6 +2499,7 @@ mod tests {
             Some("checking".into()),
             None,
             ProgressEvent::Start,
+            false,
         )
         .unwrap();
 

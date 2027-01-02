@@ -109,6 +109,7 @@ fn code_anchor_since_commits_file_cap_and_readonly_target() {
     let head0 = git(&repo, &["rev-parse", "HEAD"]);
 
     // Verify target repo is strictly read-only during progress writes.
+    success(cli(&repo, &ws, &["init"]));
     let status_before = git(&repo, &["status", "--porcelain"]);
     let dot_git_before = snapshot_tree(&repo.join(".git"));
 
@@ -207,6 +208,7 @@ fn missing_anchor_commit_reports_unknown() {
     git(&repo, &["add", "a.txt"]);
     git(&repo, &["commit", "-q", "-m", "c1"]);
 
+    success(cli(&repo, &ws, &["init"]));
     let task = success(cli(&repo, &ws, &["ask", "inspect missing revision"]));
     let id = task_id(&task);
     success(cli(&repo, &ws, &["update", id, "--start"]));
@@ -281,6 +283,11 @@ fn explicit_directories_work_without_git_and_respect_nested_roots() {
     success(cli(&leaf, &ws, &["close", id]));
     assert!(!success(cli(&leaf, &ws, &[])).contains(id));
     git(&leaf, &["init", "-q"]);
+    let unregistered_nested = cli(&leaf, &ws, &["ask", "nested"]);
+    assert!(!unregistered_nested.status.success());
+    let nested_err = String::from_utf8(unregistered_nested.stderr).unwrap();
+    assert!(nested_err.contains("is not registered") && nested_err.contains("authorization"));
+    success(cli(&leaf, &ws, &["init"]));
     assert!(success(cli(&leaf, &ws, &["ask", "nested"])).contains("\"chapter\""));
     assert!(!plain(&leaf, &["tasks"]).status.success());
     fs::remove_dir_all(base).unwrap();
@@ -310,6 +317,8 @@ fn canonical_registration_and_redirected_roots() {
     assert!(saved.contains("\"docs\"") && saved.contains("\"anchor\": null"));
     fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
+    assert!(!cli(&link, &ws, &["ask", "other task"]).status.success());
+    success(cli(&other, &ws, &["init"]));
     assert!(success(cli(&link, &ws, &["ask", "other task"])).contains("\"other\""));
     assert!(success(cli(&docs, &ws, &[])).contains("private draft"));
     fs::rename(&docs, repo.join("moved")).unwrap();
@@ -1367,5 +1376,125 @@ fn orphan_cleanup_is_explicit_and_preserves_all_references() {
     assert!(run(&cleanup).contains("\"orphan_attachments\": 1"));
     assert_eq!(snapshot_tree(&ws), keep);
     assert!(run(&cleanup).contains("\"orphan_attachments\": 0"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn unregistered_git_repo_and_separate_clone_require_explicit_init() {
+    let base = unique_tmp("no-auto-register");
+    let ws = base.join("ws");
+    let repo = base.join("app");
+    let clone_dir = base.join("app-clone");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    configure_git(&repo);
+    fs::write(repo.join("README.md"), "hi\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+
+    // Running `tasks` in an unregistered Git repo must not auto-register it.
+    let out = cli(&repo, &ws, &["tasks"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("\"code\": \"not_found\"")
+            && err.contains("current Git repository is not registered")
+            && err.contains("authorization")
+            && err.contains("gtd init"),
+        "{err}"
+    );
+    assert!(!ws.join("projects.toml").exists());
+
+    // After explicit init, a separate clone still fails instead of auto-registering or sharing tasks.
+    success(cli(&repo, &ws, &["init"]));
+    let task = success(cli(&repo, &ws, &["ask", "track me"]));
+    let id = task_id(&task);
+    let st = Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            clone_dir.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let clone_out = cli(&clone_dir, &ws, &["tasks"]);
+    assert!(!clone_out.status.success());
+    let clone_err = String::from_utf8(clone_out.stderr).unwrap();
+    assert!(
+        clone_err.contains("current Git repository is not registered")
+            && clone_err.contains("separate clones"),
+        "{clone_err}"
+    );
+    assert!(success(cli(&repo, &ws, &["tasks"])).contains(id));
+    let repos_out = success(cli(&repo, &ws, &["repos"]));
+    assert!(!repos_out.contains("app-clone"));
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn update_start_if_open_enforces_single_claim() {
+    let base = unique_tmp("start-if-open");
+    let ws = base.join("ws");
+    let dir = base.join("app");
+    fs::create_dir_all(&dir).unwrap();
+    success(cli(&dir, &ws, &["init", "--dir"]));
+
+    let created = success(cli(&dir, &ws, &["ask", "race condition"]));
+    let id = task_id(&created);
+
+    // --if-open without --start is rejected as invalid_argument.
+    let bad = cli(&dir, &ws, &["update", id, "--if-open", "note"]);
+    assert!(!bad.status.success());
+    let bad_err = String::from_utf8(bad.stderr).unwrap();
+    assert!(
+        bad_err.contains("\"code\": \"invalid_argument\"")
+            && bad_err.contains("--if-open requires --start"),
+        "{bad_err}"
+    );
+
+    // First --start --if-open claims the open task.
+    let first = success(cli(
+        &dir,
+        &ws,
+        &["update", id, "--start", "--if-open", "--by", "agent-a"],
+    ));
+    assert!(first.contains("\"started\": true"));
+
+    // Second --start --if-open fails with already_in_progress and does not append the note.
+    let second = cli(
+        &dir,
+        &ws,
+        &[
+            "update",
+            id,
+            "--start",
+            "--if-open",
+            "--by",
+            "agent-b",
+            "should not appear",
+        ],
+    );
+    assert!(!second.status.success());
+    let second_err = String::from_utf8(second.stderr).unwrap();
+    assert!(
+        second_err.contains("\"code\": \"already_in_progress\"")
+            && second_err.contains("agent-a"),
+        "{second_err}"
+    );
+    let shown = success(cli(&dir, &ws, &["show", id]));
+    assert!(!shown.contains("should not appear"));
+
+    // After release, --start --if-open can claim again.
+    success(cli(&dir, &ws, &["update", id, "--release"]));
+    let third = success(cli(
+        &dir,
+        &ws,
+        &["update", id, "--start", "--if-open", "--by", "agent-b"],
+    ));
+    assert!(third.contains("\"started\": true"));
+
     fs::remove_dir_all(base).unwrap();
 }

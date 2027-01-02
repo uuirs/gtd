@@ -97,6 +97,8 @@ fn classify_error_code(msg: &str) -> &'static str {
         || msg.contains("is already blocked")
     {
         "already_closed"
+    } else if msg.contains("is already in progress") {
+        "already_in_progress"
     } else if msg.contains("was renamed to") {
         "project_renamed"
     } else if msg.contains("not found") || msg.contains("is not registered") {
@@ -114,6 +116,7 @@ fn classify_error_code(msg: &str) -> &'static str {
         || msg.contains("missing value")
         || msg.contains("unexpected argument")
         || msg.contains("cannot combine")
+        || msg.contains("--if-open requires --start")
         || msg.contains("exceeds")
         || msg.contains("cannot be empty")
         || msg.contains("invalid ")
@@ -176,7 +179,7 @@ enum AccessMode {
 fn detect_access_mode(cfg: &Config, root: &Path) -> AccessMode {
     if !cfg.policy.admin_repos.is_empty() {
         if let Ok(cwd) = env::current_dir() {
-            if let Ok(Some(entry)) = project_for_dir(root, &cwd, false) {
+            if let Ok(CwdProject::Registered(entry)) = resolve_project_for_dir(root, &cwd) {
                 if cfg.policy.admin_repos.contains(&entry.name) && !entry.redirected() {
                     return AccessMode::Admin;
                 }
@@ -453,24 +456,45 @@ fn sanitize_discovered_name(raw_name: &str) -> String {
         .replace("..", "-")
 }
 
-/// Only Git projects are eligible for automatic registration.
-fn ensure_project_for_dir(root: &Path, dir: &Path) -> Result<Option<ProjectEntry>, String> {
-    project_for_dir(root, dir, true)
+enum CwdProject {
+    Registered(ProjectEntry),
+    UnregisteredGit,
+    Outside,
 }
 
-fn project_for_dir(
-    root: &Path,
-    dir: &Path,
-    register: bool,
-) -> Result<Option<ProjectEntry>, String> {
+impl CwdProject {
+    fn into_entry(self) -> Option<ProjectEntry> {
+        match self {
+            Self::Registered(entry) => Some(entry),
+            Self::UnregisteredGit | Self::Outside => None,
+        }
+    }
+
+    fn missing_error(&self, extra: Option<&str>) -> String {
+        let base = match self {
+            Self::UnregisteredGit => {
+                "current Git repository is not registered. Ask the user for authorization before running 'gtd init' (linked worktrees of a registered repo resolve automatically; separate clones register as distinct projects)"
+            }
+            Self::Outside | Self::Registered(_) => {
+                "outside a registered project. Ask the user for authorization before running 'gtd init' (or 'gtd init --dir' for a non-Git directory)"
+            }
+        };
+        match extra {
+            Some(suffix) => format!("{base}; {suffix}"),
+            None => base.to_string(),
+        }
+    }
+}
+
+fn resolve_project_for_dir(root: &Path, dir: &Path) -> Result<CwdProject, String> {
     let dir = dir
         .canonicalize()
         .map_err(|e| format!("cannot resolve current directory: {e}"))?;
     let workspace = root.canonicalize().ok();
     if workspace.as_ref().is_some_and(|w| dir.starts_with(w)) {
-        return Ok(None);
+        return Ok(CwdProject::Outside);
     }
-    let mut entries = load_registry(root)?;
+    let entries = load_registry(root)?;
     let nearest = entries
         .iter()
         .filter(|e| e.explicit_dir && dir.starts_with(&e.path))
@@ -490,73 +514,32 @@ fn project_for_dir(
                         return Err(err.into());
                     }
                 }
-                return Ok(Some(entry.clone()));
+                return Ok(CwdProject::Registered(entry.clone()));
             }
-            return Ok(None);
+            return Ok(CwdProject::Outside);
         }
     };
     if workspace
         .as_ref()
         .is_some_and(|w| wt.main_repo_root == *w || wt.worktree_root == *w)
     {
-        return Ok(None);
+        return Ok(CwdProject::Outside);
     }
     if let Some(entry) = nearest {
         if entry.path.starts_with(&wt.worktree_root) {
-            return Ok(Some(entry.clone()));
+            return Ok(CwdProject::Registered(entry.clone()));
         }
     }
     if let Some(existing) = entries.iter().find(|e| e.path == wt.main_repo_root) {
-        return Ok(Some(existing.clone()));
+        return Ok(CwdProject::Registered(existing.clone()));
     }
 
-    if !register {
-        return Ok(None);
-    }
-    let raw_name = wt
-        .main_repo_root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| {
-            format!(
-                "cannot derive project name from directory '{}'",
-                wt.main_repo_root.display()
-            )
-        })?;
-    let sanitized = sanitize_discovered_name(raw_name);
-    validate_project_name(&sanitized)?;
-    if entries.iter().any(|e| e.name == sanitized) {
-        return Err(format!(
-            "auto-register conflict: repo name '{sanitized}' is already registered; choose a different alias"
-        ));
-    }
-
-    registry::check_previous_name(&entries, &sanitized)?;
-    let entry = ProjectEntry {
-        previous_names: vec![],
-        name: sanitized,
-        path: wt.main_repo_root,
-        explicit_dir: false,
-        tags: Vec::new(),
-    };
-    // Another process may have registered a project during Git discovery.
-    let _lock = task::TaskLock::acquire(root)?;
-    entries = load_registry(root)?;
-    if let Some(existing) = entries.iter().find(|e| e.path == entry.path) {
-        return Ok(Some(existing.clone()));
-    }
-    if entries.iter().any(|e| e.name == entry.name) {
-        return Err(format!("project '{}' is already registered", entry.name));
-    }
-    entries.push(entry.clone());
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    save_registry(root, &entries)?;
-    Ok(Some(entry))
+    Ok(CwdProject::UnregisteredGit)
 }
 
-fn try_resolve_project_from_cwd(root: &Path) -> Result<Option<ProjectEntry>, String> {
+fn resolve_project_from_cwd(root: &Path) -> Result<CwdProject, String> {
     let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
-    ensure_project_for_dir(root, &cwd)
+    resolve_project_for_dir(root, &cwd)
 }
 
 impl ProjectEntry {
@@ -901,19 +884,18 @@ fn cmd_ask(
     }
 
     let cwd = env::current_dir().map_err(|e| format!("failed to get current directory: {e}"))?;
-    let cwd_entry = ensure_project_for_dir(&opts.root, &cwd)?;
+    let cwd_project = resolve_project_for_dir(&opts.root, &cwd)?;
 
     let projects = ProjectIndex::load(&opts.root)?;
     let project = if let Some(p) = explicit_project {
         projects.require(&p)?;
         p
-    } else if let Some(entry) = &cwd_entry {
+    } else if let CwdProject::Registered(entry) = &cwd_project {
         entry.name.clone()
     } else {
-        return Err(
-            "outside a Git repository or registered directory; pass -p <project>".to_string(),
-        );
+        return Err(cwd_project.missing_error(Some("pass -p <project>")));
     };
+    let cwd_entry = cwd_project.into_entry();
 
     let git_head = cwd_entry
         .as_ref()
@@ -1017,23 +999,26 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
         .filter(|_| !targets.is_empty())
         .ok_or_else(|| help::usage_error(mode, "forward"))?;
 
-    let cwd_entry = try_resolve_project_from_cwd(&opts.root)?;
+    let cwd_project = resolve_project_from_cwd(&opts.root)?;
     let projects = ProjectIndex::load(&opts.root)?;
     projects.require_all(targets.iter().chain(&extra_reply_to))?;
+    let cwd_entry = match &cwd_project {
+        CwdProject::Registered(entry) => Some(entry),
+        CwdProject::UnregisteredGit | CwdProject::Outside => None,
+    };
     if auto_reply {
-        let Some(entry) = &cwd_entry else {
+        let Some(entry) = cwd_entry else {
             return Err("--reply requires a current project".into());
         };
         extra_reply_to.push(entry.name.clone());
     }
 
-    let from = cwd_entry.as_ref().map(|entry| entry.name.clone());
+    let from = cwd_entry.map(|entry| entry.name.clone());
     let scope_project = match mode {
         AccessMode::Worker => {
-            let Some(entry) = &cwd_entry else {
+            let Some(entry) = cwd_entry else {
                 return Err(
-                    "outside a Git repository or registered directory; workers can only forward current repo tasks"
-                        .to_string(),
+                    cwd_project.missing_error(Some("workers can only forward current repo tasks"))
                 );
             };
             Some(entry.name.clone())
@@ -1042,7 +1027,7 @@ fn cmd_forward(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(
             let entry = cwd_entry.ok_or("cannot access repo outside the coordinator project")?;
             // An incoming blind copy would become readable with local show.
             // Scope the source under the same lock that creates the copy.
-            targets.contains(&entry.name).then_some(entry.name)
+            targets.contains(&entry.name).then(|| entry.name.clone())
         }
     };
 
@@ -1105,9 +1090,10 @@ fn resolve_task_scope(opts: &GlobalOpts, cmd_name: &str) -> Result<String, Strin
             "'-A/--all-projects' is not allowed on '{cmd_name}' (admin can list summaries via `tasks -A` only)"
         ));
     }
-    try_resolve_project_from_cwd(&opts.root)?
-        .map(|entry| entry.name)
-        .ok_or_else(|| "outside a Git repository or registered directory".to_string())
+    match resolve_project_from_cwd(&opts.root)? {
+        CwdProject::Registered(entry) => Ok(entry.name),
+        other => Err(other.missing_error(None)),
+    }
 }
 
 fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), String> {
@@ -1289,7 +1275,7 @@ fn cmd_show(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(), 
 }
 
 fn enforce_restricted_repo_target(root: &Path, req: &str, cmd_name: &str) -> Result<(), String> {
-    let cwd_repo = try_resolve_project_from_cwd(root)?.ok_or_else(|| {
+    let cwd_repo = resolve_project_from_cwd(root)?.into_entry().ok_or_else(|| {
         format!(
             "cannot access repo '{req}' via '{cmd_name}' outside its workspace; delegate via 'gtd ask -p {req} ...' or copy via 'gtd forward <id> {req}'"
         )
@@ -1492,13 +1478,14 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
         || filter_proj.as_deref() == Some(".")
         || (filter_proj.is_none() && !opts.all_projects)
     {
-        Some(try_resolve_project_from_cwd(&opts.root)?.ok_or_else(|| {
-            if sent {
-                "--sent requires a current Git project or registered directory".to_string()
-            } else {
-                "outside a Git repository or registered directory".to_string()
+        match resolve_project_from_cwd(&opts.root)? {
+            CwdProject::Registered(entry) => Some(entry),
+            other => {
+                return Err(other.missing_error(
+                    sent.then_some("--sent requires a registered current project"),
+                ));
             }
-        })?)
+        }
     } else {
         None
     };
@@ -1658,7 +1645,7 @@ fn cmd_tasks(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<(),
 }
 
 fn repo_dir_for_project(root: &Path, projects: &ProjectIndex, project: &str) -> Option<PathBuf> {
-    if let Ok(Some(cwd_entry)) = try_resolve_project_from_cwd(root) {
+    if let Ok(CwdProject::Registered(cwd_entry)) = resolve_project_from_cwd(root) {
         if cwd_entry.name == project {
             if let Ok(cwd) = env::current_dir() {
                 return cwd_entry.git_dir(&cwd);
@@ -1677,6 +1664,7 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
     let mut use_stdin = false;
     let mut owner: Option<String> = None;
     let mut action = ProgressEvent::Progress;
+    let mut if_open = false;
     let mut content_mode: Option<ContentUpdateMode> = None;
     let mut idx = 0;
     while idx < args.len() {
@@ -1690,6 +1678,7 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
                 );
             }
             "--stdin" => use_stdin = true,
+            "--if-open" => if_open = true,
             "--content" | "--patch" => {
                 if content_mode.is_some() {
                     return Err("specify only one of --content or --patch".into());
@@ -1720,6 +1709,9 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
     let id = id.ok_or_else(|| help::usage_error(mode, "update"))?;
     if content_mode.is_some() && action != ProgressEvent::Progress {
         return Err("cannot combine --content or --patch with --start or --release".into());
+    }
+    if if_open && action != ProgressEvent::Start {
+        return Err("--if-open requires --start".into());
     }
     if use_stdin && !note_parts.is_empty() {
         return Err("cannot combine positional note with --stdin".to_string());
@@ -1785,7 +1777,7 @@ fn cmd_update(opts: &GlobalOpts, args: &[String], mode: AccessMode) -> Result<()
         return Ok(());
     }
 
-    let outcome = record_progress(edit, Some(&effective_owner), note, anchor, action)?;
+    let outcome = record_progress(edit, Some(&effective_owner), note, anchor, action, if_open)?;
 
     let repeated = action != ProgressEvent::Progress
         && outcome
@@ -2129,15 +2121,29 @@ mod integration_tests {
         .unwrap();
         assert!(find_project(&gtd_root, "my-alias").is_ok());
 
-        // 2b. Auto-discovery & auto-registration from a repo subdirectory (never registers gtd_root)
-        let auto_entry = ensure_project_for_dir(&gtd_root, &auto_sub)
+        // 2b. Unregistered Git repos are never auto-registered; explicit init from a subdirectory works (never registers gtd_root)
+        assert!(matches!(
+            resolve_project_for_dir(&gtd_root, &auto_sub).unwrap(),
+            CwdProject::UnregisteredGit
+        ));
+        assert!(find_project(&gtd_root, "auto_discovered_repo").is_err());
+        assert!(matches!(
+            resolve_project_for_dir(&gtd_root, &gtd_root).unwrap(),
+            CwdProject::Outside
+        ));
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            auto_sub.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        let auto_entry = resolve_project_for_dir(&gtd_root, &auto_sub)
             .unwrap()
+            .into_entry()
             .unwrap();
         assert_eq!(auto_entry.name, "auto_discovered_repo");
         assert!(find_project(&gtd_root, "auto_discovered_repo").is_ok());
-        assert!(ensure_project_for_dir(&gtd_root, &gtd_root)
-            .unwrap()
-            .is_none());
 
         run(vec![
             "--root".into(),
@@ -2412,8 +2418,21 @@ mod integration_tests {
         ])
         .unwrap();
 
-        let main_target = ensure_project_for_dir(&gtd_root, &main_repo)
+        assert!(matches!(
+            resolve_project_for_dir(&gtd_root, &main_repo).unwrap(),
+            CwdProject::UnregisteredGit
+        ));
+        assert!(load_registry(&gtd_root).unwrap().is_empty());
+        run(vec![
+            "--root".into(),
+            root_str.clone(),
+            "init".into(),
+            main_repo.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        let main_target = resolve_project_for_dir(&gtd_root, &main_repo)
             .unwrap()
+            .into_entry()
             .unwrap();
         assert_eq!(main_target.name, "my_app");
         // Create linked worktree from main
@@ -2429,10 +2448,29 @@ mod integration_tests {
         );
 
         // Linked worktree resolves to the SAME logical project `my_app`, without registering a second project
-        let wt_target = ensure_project_for_dir(&gtd_root, &wt_repo)
+        let wt_target = resolve_project_for_dir(&gtd_root, &wt_repo)
             .unwrap()
+            .into_entry()
             .unwrap();
         assert_eq!(wt_target.name, "my_app");
+        assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
+
+        // Separate clone has its own .git and is NOT auto-registered or treated as `my_app`
+        let clone_repo = base.join("my_app_clone");
+        let st = Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                main_repo.to_str().unwrap(),
+                clone_repo.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert!(matches!(
+            resolve_project_for_dir(&gtd_root, &clone_repo).unwrap(),
+            CwdProject::UnregisteredGit
+        ));
         assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
 
         git_in(
@@ -2463,8 +2501,9 @@ mod integration_tests {
             ],
         );
         let sub_dir = main_repo.join("libs").join("submod");
-        let sub_target = ensure_project_for_dir(&gtd_root, &sub_dir)
+        let sub_target = resolve_project_for_dir(&gtd_root, &sub_dir)
             .unwrap()
+            .into_entry()
             .unwrap();
         assert_eq!(sub_target.name, "my_app");
         assert_eq!(load_registry(&gtd_root).unwrap().len(), 1);
@@ -2559,6 +2598,14 @@ mod integration_tests {
         assert_eq!(
             classify_error_code("task 'abc123' is already blocked"),
             "already_closed"
+        );
+        assert_eq!(
+            classify_error_code("task 'abc123' is already in progress (owner: worker)"),
+            "already_in_progress"
+        );
+        assert_eq!(
+            classify_error_code("--if-open requires --start"),
+            "invalid_argument"
         );
         assert_eq!(
             classify_error_code("cannot access repo 'b' via 'tasks' from '@a'"),

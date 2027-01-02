@@ -22,7 +22,9 @@ Every agent framework is racing to remember more. We think that's the wrong prob
 
 ## Receipts
 
-**gtd had the lowest total cost on the 48 questions completed by all five methods.** We sampled 50 LongMemEval-S factual recall questions by type (39–61 sessions each), using the same transcripts, `deepseek-flash` (with blind LLM judging), and symmetric retrieval cues for external memory. Costs use the 2027-01-01/02 holiday rates and exclude judging.
+![LongMemEval-S benchmark: same accuracy, under 40% the cost](docs/assets/benchmark-en.png)
+
+**gtd had the lowest total cost on the 48 questions completed by all five methods.** We sampled 50 LongMemEval-S factual recall questions by type (39–61 sessions each); 2 hit the provider's `content_filter`, leaving 48 paired cases run on identical transcripts with `deepseek-flash` (blind LLM judging) and symmetric retrieval cues for external memory. Costs use the 2027-01-01/02 holiday rates and exclude judging.
 
 | | `gtd` | `HANDOFF.md` (`write-hint`) | `HANDOFF.md` (`no-write`) | `compact` (40k policy window) | `HANDOFF.md` (default) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
